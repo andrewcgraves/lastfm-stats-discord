@@ -1,5 +1,5 @@
 // Command lastfm-stats-discord is a Discord bot that posts a weekly digest of
-// its members' Last.fm listening.
+// its members' listening on Last.fm or ListenBrainz.
 package main
 
 import (
@@ -20,6 +20,8 @@ import (
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/config"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/digest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/lastfm"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenbrainz"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
 	"github.com/robfig/cron/v3"
 )
@@ -77,7 +79,14 @@ func run() int {
 	}
 	cancel()
 
-	lfm := lastfm.New(cfg.LastFMAPIKey)
+	sources := listens.Sources{listens.ListenBrainz: listenbrainz.New(cfg.ListenBrainzToken)}
+	log.Info("listenbrainz enabled", "token", cfg.ListenBrainzToken != "")
+	if cfg.LastFMAPIKey != "" {
+		sources[listens.LastFM] = lastfm.New(cfg.LastFMAPIKey)
+		log.Info("last.fm enabled")
+	} else {
+		log.Info("LASTFM_API_KEY not set; last.fm disabled")
+	}
 
 	var art artwork.Finder = artwork.None{}
 	if cfg.SpotifyID != "" {
@@ -88,7 +97,7 @@ func run() int {
 	}
 
 	builder := &digest.Builder{
-		LastFM:   lfm,
+		Sources:  sources,
 		Artwork:  art,
 		Users:    db,
 		Log:      log.With("component", "digest"),
@@ -101,7 +110,7 @@ func run() int {
 		ChannelID: cfg.ChannelID,
 		Digest:    builder,
 		Store:     db,
-		LastFM:    lfm,
+		Sources:   sources,
 		Log:       log.With("component", "discord"),
 	})
 	if err != nil {

@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/digest"
-	"github.com/andrewcgraves/lastfm-stats-discord/internal/lastfm"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
 	"github.com/bwmarrin/discordgo"
 )
@@ -85,12 +85,17 @@ func (f *fakeStore) LinkUser(_ context.Context, u store.User) error {
 
 func (f *fakeStore) Users(context.Context) ([]store.User, error) { return nil, nil }
 
-type fakeLookup struct {
-	info *lastfm.UserInfo
-	err  error
+// fakeSource answers Lookup with canonical, or err.
+type fakeSource struct {
+	canonical string
+	err       error
 }
 
-func (f fakeLookup) UserInfo(context.Context, string) (*lastfm.UserInfo, error) { return f.info, f.err }
+func (f *fakeSource) Lookup(context.Context, string) (string, error) { return f.canonical, f.err }
+
+func (f *fakeSource) Listens(context.Context, string, time.Time, time.Time) ([]listens.Listen, error) {
+	return nil, nil
+}
 
 type fakeDigest struct {
 	mu    sync.Mutex
@@ -119,21 +124,33 @@ type harness struct {
 	discord *fakeDiscord
 	store   *fakeStore
 	digest  *fakeDigest
+	sources map[listens.Service]*fakeSource
 }
 
+// newHarness runs a bot with both services configured.
 func newHarness(t *testing.T) *harness {
+	return newHarnessWith(t, listens.LastFM, listens.ListenBrainz)
+}
+
+func newHarnessWith(t *testing.T, services ...listens.Service) *harness {
 	t.Helper()
 	h := &harness{
 		discord: &fakeDiscord{},
 		store:   &fakeStore{},
 		digest:  &fakeDigest{fn: func(int) (*digest.Digest, error) { return digestWith(1), nil }},
+		sources: map[listens.Service]*fakeSource{},
+	}
+	sources := listens.Sources{}
+	for _, svc := range services {
+		h.sources[svc] = &fakeSource{canonical: "Alice"}
+		sources[svc] = h.sources[svc]
 	}
 	b, err := New(Options{
 		Token:     "test-token",
 		ChannelID: "chan-1",
 		Digest:    h.digest,
 		Store:     h.store,
-		LastFM:    fakeLookup{info: &lastfm.UserInfo{Name: "Alice"}},
+		Sources:   sources,
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
@@ -157,10 +174,19 @@ func command(name string, opts ...*discordgo.ApplicationCommandInteractionDataOp
 	}}
 }
 
-func usernameOpt(v string) *discordgo.ApplicationCommandInteractionDataOption {
+func usernameOpt(name, v string) *discordgo.ApplicationCommandInteractionDataOption {
 	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name: "lastfm-username", Type: discordgo.ApplicationCommandOptionString, Value: v,
+		Name: name, Type: discordgo.ApplicationCommandOptionString, Value: v,
 	}
+}
+
+var linkCases = []struct {
+	service         listens.Service
+	command, option string
+	label           string
+}{
+	{listens.LastFM, "link-lastfm", "lastfm-username", "Last.fm"},
+	{listens.ListenBrainz, "link-listenbrainz", "listenbrainz-username", "ListenBrainz"},
 }
 
 const (
@@ -229,31 +255,36 @@ func TestPing(t *testing.T) {
 	}
 }
 
-func TestLinkLastFM(t *testing.T) {
-	h := newHarness(t)
-	h.bot.onInteraction(h.bot.s, command("link-lastfm", usernameOpt("  alice ")))
+func TestLink(t *testing.T) {
+	for _, lc := range linkCases {
+		t.Run(lc.command, func(t *testing.T) {
+			h := newHarness(t)
+			h.bot.onInteraction(h.bot.s, command(lc.command, usernameOpt(lc.option, "  alice ")))
 
-	reqs := h.discord.all()
-	if len(reqs) != 2 {
-		t.Fatalf("requests = %+v", reqs)
-	}
-	if reqs[0].Path != callbackPath || responseType(t, reqs[0]) != int(discordgo.InteractionResponseDeferredChannelMessageWithSource) {
-		t.Errorf("first request should defer the response: %+v", reqs[0])
-	}
-	if reqs[1].Method != http.MethodPatch || reqs[1].Path != originalPath {
-		t.Errorf("second request should edit the response: %+v", reqs[1])
-	}
-	if got := content(t, reqs[1]); got != "(<@555>) :link: (Alice)" {
-		t.Errorf("content = %q", got)
-	}
-	if len(h.store.linked) != 1 || h.store.linked[0] != (store.User{DiscordID: 555, LastFMName: "Alice"}) {
-		t.Errorf("stored = %+v (should use Last.fm's canonical name)", h.store.linked)
+			reqs := h.discord.all()
+			if len(reqs) != 2 {
+				t.Fatalf("requests = %+v", reqs)
+			}
+			if reqs[0].Path != callbackPath || responseType(t, reqs[0]) != int(discordgo.InteractionResponseDeferredChannelMessageWithSource) {
+				t.Errorf("first request should defer the response: %+v", reqs[0])
+			}
+			if reqs[1].Method != http.MethodPatch || reqs[1].Path != originalPath {
+				t.Errorf("second request should edit the response: %+v", reqs[1])
+			}
+			if got := content(t, reqs[1]); got != "(<@555>) :link: (Alice)" {
+				t.Errorf("content = %q", got)
+			}
+			want := store.User{DiscordID: 555, Service: lc.service, Name: "Alice"}
+			if len(h.store.linked) != 1 || h.store.linked[0] != want {
+				t.Errorf("stored = %+v, want %+v (the service's canonical name)", h.store.linked, want)
+			}
+		})
 	}
 }
 
-func TestLinkLastFMFromDM(t *testing.T) {
+func TestLinkFromDM(t *testing.T) {
 	h := newHarness(t)
-	ic := command("link-lastfm", usernameOpt("alice"))
+	ic := command("link-lastfm", usernameOpt("lastfm-username", "alice"))
 	ic.Member = nil // DMs carry User instead of Member; the old code crashed here
 	ic.User = &discordgo.User{ID: "777"}
 	h.bot.onInteraction(h.bot.s, ic)
@@ -262,30 +293,42 @@ func TestLinkLastFMFromDM(t *testing.T) {
 	}
 }
 
-func TestLinkLastFMFailures(t *testing.T) {
-	tests := map[string]struct {
-		lookup   fakeLookup
-		storeErr error
-		want     string
-	}{
-		"unknown user":  {lookup: fakeLookup{err: errors.Join(lastfm.ErrUserNotFound, errors.New("6"))}, want: "couldn't find a Last.fm user called `alice`"},
-		"last.fm down":  {lookup: fakeLookup{err: errors.New("timeout")}, want: "Last.fm isn't responding"},
-		"database down": {lookup: fakeLookup{info: &lastfm.UserInfo{}}, storeErr: errors.New("dynamo"), want: "unexpected error"},
+func TestLinkFailures(t *testing.T) {
+	for _, lc := range linkCases {
+		tests := map[string]struct {
+			lookupErr error
+			storeErr  error
+			want      string
+		}{
+			"unknown user":  {lookupErr: errors.Join(listens.ErrUserNotFound, errors.New("404")), want: "couldn't find a " + lc.label + " user called `alice`"},
+			"service down":  {lookupErr: errors.New("timeout"), want: lc.label + " isn't responding"},
+			"database down": {storeErr: errors.New("dynamo"), want: "unexpected error"},
+		}
+		for name, tc := range tests {
+			t.Run(lc.command+"/"+name, func(t *testing.T) {
+				h := newHarness(t)
+				if tc.lookupErr != nil {
+					*h.sources[lc.service] = fakeSource{err: tc.lookupErr}
+				}
+				h.store.err = tc.storeErr
+				h.bot.onInteraction(h.bot.s, command(lc.command, usernameOpt(lc.option, "alice")))
+				reqs := h.discord.all()
+				if len(reqs) != 2 || !strings.Contains(content(t, reqs[1]), tc.want) {
+					t.Fatalf("want reply containing %q, got %+v", tc.want, reqs)
+				}
+				if len(h.store.linked) != 0 {
+					t.Fatalf("nothing should be stored, got %+v", h.store.linked)
+				}
+			})
+		}
 	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
-			h.bot.lastfm = tc.lookup
-			h.store.err = tc.storeErr
-			h.bot.onInteraction(h.bot.s, command("link-lastfm", usernameOpt("alice")))
-			reqs := h.discord.all()
-			if len(reqs) != 2 || !strings.Contains(content(t, reqs[1]), tc.want) {
-				t.Fatalf("want reply containing %q, got %+v", tc.want, reqs)
-			}
-			if len(h.store.linked) != 0 {
-				t.Fatalf("nothing should be stored, got %+v", h.store.linked)
-			}
-		})
+}
+
+func TestUnconfiguredServiceHasNoCommand(t *testing.T) {
+	h := newHarnessWith(t, listens.ListenBrainz)
+	h.bot.onInteraction(h.bot.s, command("link-lastfm", usernameOpt("lastfm-username", "alice")))
+	if n := len(h.discord.all()); n != 0 || len(h.store.linked) != 0 {
+		t.Fatalf("link-lastfm should be ignored without Last.fm, got %d requests, stored %+v", n, h.store.linked)
 	}
 }
 
@@ -496,13 +539,8 @@ func TestStartRetriesUntilCancelled(t *testing.T) {
 	}
 }
 
-func TestRegisterCommandsOncePerGuild(t *testing.T) {
-	h := newHarness(t)
-	h.discord.respond = func(recorded) (int, string) { return http.StatusOK, `[]` }
-	h.bot.s.State.User = &discordgo.User{ID: "app-1"}
-	h.bot.registerCommands(h.bot.s, "guild-1", "Guild")
-	h.bot.registerCommands(h.bot.s, "guild-1", "Guild") // e.g. after a reconnect
-
+func registeredCommands(t *testing.T, h *harness) []string {
+	t.Helper()
 	reqs := h.discord.all()
 	if len(reqs) != 1 {
 		t.Fatalf("got %d requests, want 1", len(reqs))
@@ -518,7 +556,28 @@ func TestRegisterCommandsOncePerGuild(t *testing.T) {
 	for _, c := range cmds {
 		names = append(names, c.Name)
 	}
-	if got := strings.Join(names, ","); got != "ping,link-lastfm,manual-trigger" {
+	return names
+}
+
+func TestRegisterCommandsOncePerGuild(t *testing.T) {
+	h := newHarness(t)
+	h.discord.respond = func(recorded) (int, string) { return http.StatusOK, `[]` }
+	h.bot.s.State.User = &discordgo.User{ID: "app-1"}
+	h.bot.registerCommands(h.bot.s, "guild-1", "Guild")
+	h.bot.registerCommands(h.bot.s, "guild-1", "Guild") // e.g. after a reconnect
+
+	if got := strings.Join(registeredCommands(t, h), ","); got != "ping,link-lastfm,link-listenbrainz,manual-trigger" {
+		t.Fatalf("registered commands = %s", got)
+	}
+}
+
+func TestRegisterCommandsOnlyForConfiguredServices(t *testing.T) {
+	h := newHarnessWith(t, listens.ListenBrainz)
+	h.discord.respond = func(recorded) (int, string) { return http.StatusOK, `[]` }
+	h.bot.s.State.User = &discordgo.User{ID: "app-1"}
+	h.bot.registerCommands(h.bot.s, "guild-1", "Guild")
+
+	if got := strings.Join(registeredCommands(t, h), ","); got != "ping,link-listenbrainz,manual-trigger" {
 		t.Fatalf("registered commands = %s", got)
 	}
 }

@@ -1,4 +1,5 @@
-// Package store persists the Discord ⇄ Last.fm account links in DynamoDB.
+// Package store persists the links between Discord accounts and listening
+// service accounts in DynamoDB.
 package store
 
 import (
@@ -6,17 +7,52 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 )
 
-// User links a Discord account to a Last.fm username. The attribute names
-// match the existing table, so no data migration is needed.
+// User links a Discord account to one account on one listening service.
 type User struct {
-	DiscordID  int64  `dynamodbav:"discordID"`
-	LastFMName string `dynamodbav:"lastFMName"`
+	DiscordID int64
+	Service   listens.Service
+	Name      string
+}
+
+// record is the persisted item: discordID plus exactly one service attribute.
+// Items written before ListenBrainz support have only lastFMName, so the
+// existing table needs no migration.
+type record struct {
+	DiscordID        int64  `dynamodbav:"discordID"`
+	LastFMName       string `dynamodbav:"lastFMName,omitempty"`
+	ListenBrainzName string `dynamodbav:"listenBrainzName,omitempty"`
+}
+
+func toRecord(u User) (record, error) {
+	r := record{DiscordID: u.DiscordID}
+	switch u.Service {
+	case listens.LastFM:
+		r.LastFMName = u.Name
+	case listens.ListenBrainz:
+		r.ListenBrainzName = u.Name
+	default:
+		return record{}, fmt.Errorf("unknown service %q", u.Service)
+	}
+	return r, nil
+}
+
+// user converts r to a User. Last.fm wins if an item somehow has both names;
+// an item with neither is not a link.
+func (r record) user() (User, bool) {
+	if name := strings.TrimSpace(r.LastFMName); name != "" {
+		return User{DiscordID: r.DiscordID, Service: listens.LastFM, Name: name}, true
+	}
+	if name := strings.TrimSpace(r.ListenBrainzName); name != "" {
+		return User{DiscordID: r.DiscordID, Service: listens.ListenBrainz, Name: name}, true
+	}
+	return User{}, false
 }
 
 // Store reads and writes account links.
@@ -56,9 +92,14 @@ func (d *Dynamo) Ping(ctx context.Context) error {
 	return err
 }
 
-// LinkUser creates or replaces the link for u.DiscordID.
+// LinkUser creates or replaces the link for u.DiscordID. PutItem replaces the
+// whole item, so linking another service drops the previous one.
 func (d *Dynamo) LinkUser(ctx context.Context, u User) error {
-	item, err := attributevalue.MarshalMap(u)
+	r, err := toRecord(u)
+	if err != nil {
+		return err
+	}
+	item, err := attributevalue.MarshalMap(r)
 	if err != nil {
 		return fmt.Errorf("encoding user: %w", err)
 	}
@@ -79,15 +120,13 @@ func (d *Dynamo) Users(ctx context.Context) ([]User, error) {
 			return nil, fmt.Errorf("scanning %s: %w", d.table, err)
 		}
 		for _, item := range page.Items {
-			var u User
-			if err := attributevalue.UnmarshalMap(item, &u); err != nil {
+			var r record
+			if err := attributevalue.UnmarshalMap(item, &r); err != nil {
 				return nil, fmt.Errorf("decoding user: %w", err)
 			}
-			u.LastFMName = strings.TrimSpace(u.LastFMName)
-			if u.LastFMName == "" {
-				continue
+			if u, ok := r.user(); ok {
+				users = append(users, u)
 			}
-			users = append(users, u)
 		}
 	}
 	return users, nil

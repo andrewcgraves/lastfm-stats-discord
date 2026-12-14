@@ -10,63 +10,31 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andrewcgraves/lastfm-stats-discord/internal/lastfm"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
 )
 
-type fakeLastFM struct {
-	mu        sync.Mutex
-	tracks    map[string][]lastfm.Track
-	artists   map[string][]lastfm.Artist
-	counts    map[string]int
-	scrobbles map[string][]time.Time
-	errs      map[string]error // keyed by "method:user"
-	panics    map[string]bool  // keyed by user
-	calls     []string
+type fakeSource struct {
+	mu      sync.Mutex
+	listens map[string][]listens.Listen
+	errs    map[string]error
+	panics  map[string]bool
+	calls   []string
 }
 
-func (f *fakeLastFM) record(method, user string) error {
+func (f *fakeSource) Lookup(_ context.Context, name string) (string, error) { return name, nil }
+
+func (f *fakeSource) Listens(_ context.Context, name string, from, to time.Time) ([]listens.Listen, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, method+":"+user)
-	if f.panics[user] {
+	if !to.Equal(fixedNow) || to.Sub(from) != 7*24*time.Hour {
+		panic("listens window should be the week ending now")
+	}
+	f.calls = append(f.calls, name)
+	if f.panics[name] {
 		panic("boom")
 	}
-	return f.errs[method+":"+user]
-}
-
-func (f *fakeLastFM) TopTracks(_ context.Context, user, period string, limit int) ([]lastfm.Track, error) {
-	if period != lastfm.PeriodWeek || limit != topN {
-		panic("unexpected period/limit")
-	}
-	if err := f.record("tracks", user); err != nil {
-		return nil, err
-	}
-	return f.tracks[user], nil
-}
-
-func (f *fakeLastFM) TopArtists(_ context.Context, user, _ string, _ int) ([]lastfm.Artist, error) {
-	if err := f.record("artists", user); err != nil {
-		return nil, err
-	}
-	return f.artists[user], nil
-}
-
-func (f *fakeLastFM) ScrobbleCount(_ context.Context, user string, from, to time.Time) (int, error) {
-	if to.Sub(from) != 7*24*time.Hour {
-		panic("count window should be one week")
-	}
-	if err := f.record("count", user); err != nil {
-		return 0, err
-	}
-	return f.counts[user], nil
-}
-
-func (f *fakeLastFM) Scrobbles(_ context.Context, user string, _, _ time.Time) ([]time.Time, error) {
-	if err := f.record("scrobbles", user); err != nil {
-		return nil, err
-	}
-	return f.scrobbles[user], nil
+	return f.listens[name], f.errs[name]
 }
 
 type fakeUsers struct {
@@ -87,9 +55,9 @@ func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, n
 
 var fixedNow = time.Date(2026, 9, 19, 12, 30, 0, 0, time.UTC) // a Saturday
 
-func newBuilder(lfm *fakeLastFM, users []store.User) *Builder {
+func newBuilder(sources listens.Sources, users []store.User) *Builder {
 	return &Builder{
-		LastFM:  lfm,
+		Sources: sources,
 		Artwork: fakeArt{images: map[string]string{"Artist A": "https://img/a.jpg"}},
 		Users:   fakeUsers{users: users},
 		Log:     quietLog(),
@@ -97,16 +65,40 @@ func newBuilder(lfm *fakeLastFM, users []store.User) *Builder {
 	}
 }
 
-func TestBuildUserEmbed(t *testing.T) {
-	lfm := &fakeLastFM{
-		tracks: map[string][]lastfm.Track{"alice": {
-			{Rank: 1, Name: "Song_One", Artist: "Artist A", PlayCount: 10},
-			{Rank: 2, Name: "*Two*", Artist: "Artist B", PlayCount: 4},
-		}},
-		artists: map[string][]lastfm.Artist{"alice": {{Rank: 1, Name: "Artist A", PlayCount: 14}}},
-		counts:  map[string]int{"alice": 42},
+func lastfmOnly(src *fakeSource) listens.Sources { return listens.Sources{listens.LastFM: src} }
+
+func lfmUser(id int64, name string) store.User {
+	return store.User{DiscordID: id, Service: listens.LastFM, Name: name}
+}
+
+func lbUser(id int64, name string) store.User {
+	return store.User{DiscordID: id, Service: listens.ListenBrainz, Name: name}
+}
+
+// plays returns n listens of track by artist, the latest hoursAgo before fixedNow.
+func plays(n int, track, artist string, hoursAgo int) []listens.Listen {
+	var out []listens.Listen
+	for i := range n {
+		out = append(out, listens.Listen{At: fixedNow.Add(-time.Duration(hoursAgo+i) * time.Hour), Track: track, Artist: artist})
 	}
-	d, err := newBuilder(lfm, []store.User{{DiscordID: 111, LastFMName: "alice"}}).Build(context.Background())
+	return out
+}
+
+func concat(parts ...[]listens.Listen) []listens.Listen {
+	var out []listens.Listen
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
+
+func TestBuildUserEmbed(t *testing.T) {
+	src := &fakeSource{listens: map[string][]listens.Listen{"alice": concat(
+		plays(2, "*Two*", "Artist B", 1),
+		plays(3, "Song_One", "Artist A", 5),
+		plays(1, "Other", "Artist A", 50),
+	)}}
+	d, err := newBuilder(lastfmOnly(src), []store.User{lfmUser(111, "alice")}).Build(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,116 +106,150 @@ func TestBuildUserEmbed(t *testing.T) {
 		t.Fatalf("got %d embeds", len(d.Embeds))
 	}
 	e := d.Embeds[0]
-	if e.Title != "alice's plays: 42" {
-		t.Errorf("title = %q (should be the real scrobble count)", e.Title)
+	if e.Title != "alice's plays: 6" {
+		t.Errorf("title = %q (should count every listen)", e.Title)
 	}
-	if e.URL != "https://www.last.fm/user/alice" {
-		t.Errorf("url = %q", e.URL)
+	if e.URL != "https://www.last.fm/user/alice" || e.Color != 0xD51007 {
+		t.Errorf("url = %q, color = %#x", e.URL, e.Color)
 	}
-	for _, want := range []string{
-		"**<@111>'s top listens.**",
-		`1. Song\_One by *Artist A* (10)`,
-		`2. \*Two\* by *Artist B* (4)`,
-		"**Top Artists.**\n1. Artist A (14)",
-	} {
-		if !strings.Contains(e.Description, want) {
-			t.Errorf("description missing %q:\n%s", want, e.Description)
-		}
-	}
-	if strings.HasSuffix(e.Description, ",") {
-		t.Error("description should not end with a stray comma")
+	want := "**<@111>'s top listens.**" +
+		"\n1. Song\\_One by *Artist A* (3)" +
+		"\n2. \\*Two\\* by *Artist B* (2)" +
+		"\n3. Other by *Artist A* (1)" +
+		"\n\n**Top Artists.**" +
+		"\n1. Artist A (4)" +
+		"\n2. Artist B (2)"
+	if e.Description != want {
+		t.Errorf("description =\n%s\nwant\n%s", e.Description, want)
 	}
 	if e.Thumbnail == nil || e.Thumbnail.URL != "https://img/a.jpg" {
-		t.Errorf("thumbnail = %+v", e.Thumbnail)
+		t.Errorf("thumbnail should be the top artist's image, got %+v", e.Thumbnail)
 	}
 }
 
-func TestNoListensThisWeek(t *testing.T) {
-	lfm := &fakeLastFM{counts: map[string]int{"bob": 0}}
-	d, err := newBuilder(lfm, []store.User{{DiscordID: 222, LastFMName: "bob"}}).Build(context.Background())
+func TestListenBrainzUserEmbed(t *testing.T) {
+	src := &fakeSource{listens: map[string][]listens.Listen{"Carol": plays(1, "S", "Artist A", 1)}}
+	sources := listens.Sources{listens.ListenBrainz: src}
+	d, err := newBuilder(sources, []store.User{lbUser(3, "Carol")}).Build(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := d.Embeds[0]
-	if !strings.Contains(e.Description, "<@222> listened to nothing this week") {
+	if e.URL != "https://listenbrainz.org/user/Carol/" || e.Color != 0xEB743B {
+		t.Errorf("url = %q, color = %#x", e.URL, e.Color)
+	}
+	if !strings.Contains(e.Description, "1. S by *Artist A* (1)") {
 		t.Errorf("description = %q", e.Description)
+	}
+}
+
+func TestTopListsAreCappedAndTieBroken(t *testing.T) {
+	src := &fakeSource{listens: map[string][]listens.Listen{"u": concat(
+		plays(2, "Old", "X", 40),   // 2 plays, last 40h ago
+		plays(2, "Fresh", "X", 1),  // 2 plays, last 1h ago: beats Old
+		plays(1, "Beta", "Y", 10),  // 1 play each, same time: by name
+		plays(1, "Alpha", "Z", 10), //
+		plays(1, "Same", "Y", 20),  // same title, different artists:
+		plays(1, "Same", "Z", 30),  // two tracks, the sixth is dropped
+	)}}
+	d, err := newBuilder(lastfmOnly(src), []store.User{lfmUser(1, "u")}).Build(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "**<@1>'s top listens.**" +
+		"\n1. Fresh by *X* (2)" +
+		"\n2. Old by *X* (2)" +
+		"\n3. Alpha by *Z* (1)" +
+		"\n4. Beta by *Y* (1)" +
+		"\n5. Same by *Y* (1)" +
+		"\n\n**Top Artists.**" +
+		"\n1. X (4)" +
+		"\n2. Y (2)" +
+		"\n3. Z (2)"
+	if got := d.Embeds[0].Description; got != want {
+		t.Errorf("description =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestNoListensThisWeek(t *testing.T) {
+	d, err := newBuilder(lastfmOnly(&fakeSource{}), []store.User{lfmUser(222, "bob")}).Build(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := d.Embeds[0]
+	if e.Title != "bob's plays: 0" || !strings.Contains(e.Description, "<@222> listened to nothing this week") {
+		t.Errorf("embed = %q / %q", e.Title, e.Description)
 	}
 	if e.Thumbnail != nil {
 		t.Errorf("no thumbnail expected, got %+v", e.Thumbnail)
 	}
 }
 
-// One user's Last.fm failure (or a panic) must not break the digest for others.
+// One user's failure (or a panic, or an unconfigured service) must not break
+// the digest for others.
 func TestFailuresAreIsolatedPerUser(t *testing.T) {
-	lfm := &fakeLastFM{
-		tracks: map[string][]lastfm.Track{
-			"good": {{Rank: 1, Name: "S", Artist: "Artist A", PlayCount: 1}},
-		},
-		errs:   map[string]error{"tracks:broken": errors.New("last.fm down")},
-		panics: map[string]bool{"panicky": true},
+	lfm := &fakeSource{
+		listens: map[string][]listens.Listen{"good": plays(1, "S", "Artist A", 1)},
+		errs:    map[string]error{"broken": errors.New("last.fm down")},
+		panics:  map[string]bool{"panicky": true},
 	}
-	users := []store.User{
-		{DiscordID: 1, LastFMName: "broken"},
-		{DiscordID: 2, LastFMName: "good"},
-		{DiscordID: 3, LastFMName: "panicky"},
-	}
-	d, err := newBuilder(lfm, users).Build(context.Background())
+	users := []store.User{lfmUser(1, "broken"), lfmUser(2, "good"), lfmUser(3, "panicky"), lbUser(4, "nowhere")}
+	d, err := newBuilder(lastfmOnly(lfm), users).Build(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Embeds) != 3 {
-		t.Fatalf("got %d embeds, want 3", len(d.Embeds))
+	if len(d.Embeds) != 4 {
+		t.Fatalf("got %d embeds, want 4", len(d.Embeds))
 	}
-	if !strings.Contains(d.Embeds[0].Description, "Couldn't load <@1>'s stats") {
-		t.Errorf("broken user embed: %q", d.Embeds[0].Description)
+	byTitle := map[string]string{}
+	for _, e := range d.Embeds {
+		byTitle[e.Title] = e.Description
 	}
-	if !strings.Contains(d.Embeds[1].Description, "<@2>'s top listens") {
-		t.Errorf("good user embed: %q", d.Embeds[1].Description)
+	checks := map[string]string{
+		"broken":          "Couldn't load <@1>'s stats from Last.fm this time.",
+		"good's plays: 1": "<@2>'s top listens",
+		"panicky":         "Couldn't load <@3>'s stats from Last.fm this time.",
+		"nowhere":         "Couldn't load <@4>'s stats from ListenBrainz this time.",
 	}
-	if !strings.Contains(d.Embeds[2].Description, "Couldn't load <@3>'s stats") {
-		t.Errorf("panicky user embed: %q", d.Embeds[2].Description)
+	for title, want := range checks {
+		if !strings.Contains(byTitle[title], want) {
+			t.Errorf("embed %q = %q, want it to contain %q", title, byTitle[title], want)
+		}
 	}
 }
 
-func TestDegradesGracefully(t *testing.T) {
-	lfm := &fakeLastFM{
-		// Tracks but no artists used to index out of range.
-		tracks: map[string][]lastfm.Track{"carol": {{Rank: 1, Name: "S", Artist: "Artist A", PlayCount: 3}}},
-		errs:   map[string]error{"count:carol": errors.New("timeout")},
+func TestErrorEmbedLinksToProfile(t *testing.T) {
+	lb := &fakeSource{errs: map[string]error{"carol": errors.New("down")}}
+	d, err := newBuilder(listens.Sources{listens.ListenBrainz: lb}, []store.User{lbUser(3, "carol")}).Build(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
-	b := newBuilder(lfm, []store.User{{DiscordID: 3, LastFMName: "carol"}})
+	if e := d.Embeds[0]; e.URL != "https://listenbrainz.org/user/carol/" || e.Color != 0x808080 {
+		t.Errorf("url = %q, color = %#x", e.URL, e.Color)
+	}
+}
+
+func TestArtworkFailureOmitsThumbnail(t *testing.T) {
+	src := &fakeSource{listens: map[string][]listens.Listen{"carol": plays(3, "S", "Artist A", 1)}}
+	b := newBuilder(lastfmOnly(src), []store.User{lfmUser(3, "carol")})
 	b.Artwork = fakeArt{err: errors.New("spotify down")}
 	d, err := b.Build(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := d.Embeds[0]
-	if e.Title != "carol's plays: ?" {
+	if e.Title != "carol's plays: 3" {
 		t.Errorf("title = %q", e.Title)
-	}
-	if strings.Contains(e.Description, "Top Artists") {
-		t.Errorf("no artist section expected: %q", e.Description)
 	}
 	if e.Thumbnail != nil {
 		t.Errorf("thumbnail should be omitted when the lookup fails, got %+v", e.Thumbnail)
 	}
 }
 
-func TestThumbnailFallsBackToTopTrackArtist(t *testing.T) {
-	lfm := &fakeLastFM{tracks: map[string][]lastfm.Track{"d": {{Rank: 1, Name: "S", Artist: "Artist A"}}}}
-	d, err := newBuilder(lfm, []store.User{{LastFMName: "d"}}).Build(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.Embeds[0].Thumbnail == nil || d.Embeds[0].Thumbnail.URL != "https://img/a.jpg" {
-		t.Errorf("thumbnail = %+v", d.Embeds[0].Thumbnail)
-	}
-}
-
 func TestUsersAreSorted(t *testing.T) {
-	lfm := &fakeLastFM{}
-	users := []store.User{{LastFMName: "zed"}, {LastFMName: "Amy"}, {LastFMName: "bob"}}
-	d, err := newBuilder(lfm, users).Build(context.Background())
+	sources := listens.Sources{listens.LastFM: &fakeSource{}, listens.ListenBrainz: &fakeSource{}}
+	users := []store.User{lfmUser(1, "zed"), lbUser(2, "Amy"), lfmUser(3, "bob")}
+	d, err := newBuilder(sources, users).Build(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,17 +263,46 @@ func TestUsersAreSorted(t *testing.T) {
 }
 
 func TestNoUsers(t *testing.T) {
-	d, err := newBuilder(&fakeLastFM{}, nil).Build(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	tests := map[string]struct {
+		sources   listens.Sources
+		want, not []string
+	}{
+		"both services": {
+			sources: listens.Sources{listens.LastFM: &fakeSource{}, listens.ListenBrainz: &fakeSource{}},
+			want:    []string{"`/link-lastfm`", "`/link-listenbrainz`"},
+		},
+		"listenbrainz only": {
+			sources: listens.Sources{listens.ListenBrainz: &fakeSource{}},
+			want:    []string{"`/link-listenbrainz`"},
+			not:     []string{"/link-lastfm"},
+		},
 	}
-	if len(d.Embeds) != 1 || !strings.Contains(d.Embeds[0].Description, "/link-lastfm") {
-		t.Fatalf("unexpected digest %+v", d.Embeds)
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			d, err := newBuilder(tc.sources, nil).Build(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(d.Embeds) != 1 {
+				t.Fatalf("unexpected digest %+v", d.Embeds)
+			}
+			text := d.Embeds[0].Description
+			for _, w := range tc.want {
+				if !strings.Contains(text, w) {
+					t.Errorf("%q should mention %s", text, w)
+				}
+			}
+			for _, n := range tc.not {
+				if strings.Contains(text, n) {
+					t.Errorf("%q should not mention %s", text, n)
+				}
+			}
+		})
 	}
 }
 
 func TestUserListFailureIsAnError(t *testing.T) {
-	b := newBuilder(&fakeLastFM{}, nil)
+	b := newBuilder(lastfmOnly(&fakeSource{}), nil)
 	b.Users = fakeUsers{err: errors.New("dynamo down")}
 	if _, err := b.Build(context.Background()); err == nil {
 		t.Fatal("expected an error")
@@ -257,7 +312,7 @@ func TestUserListFailureIsAnError(t *testing.T) {
 func TestCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := newBuilder(&fakeLastFM{}, []store.User{{LastFMName: "a"}}).Build(ctx)
+	_, err := newBuilder(lastfmOnly(&fakeSource{}), []store.User{lfmUser(1, "a")}).Build(ctx)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context.Canceled", err)
 	}
@@ -265,8 +320,7 @@ func TestCancelledContext(t *testing.T) {
 
 func TestLongTextIsTruncated(t *testing.T) {
 	long := strings.Repeat("x", 300)
-	lfm := &fakeLastFM{}
-	d, err := newBuilder(lfm, []store.User{{LastFMName: long}}).Build(context.Background())
+	d, err := newBuilder(lastfmOnly(&fakeSource{}), []store.User{lfmUser(1, long)}).Build(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
