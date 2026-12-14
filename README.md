@@ -1,8 +1,16 @@
 # lastfm-stats-discord
 
-A Discord bot that posts a weekly digest of each member's Last.fm listening
-(top tracks, top artists and scrobble count), with an optional chart of
-scrobbles per day.
+A Discord bot that posts a weekly digest of each member's listening (top
+tracks, top artists and play count), with an optional chart of plays per day.
+Each member links one account, on either [Last.fm](https://www.last.fm) or
+[ListenBrainz](https://listenbrainz.org), and the digest reads them from the
+service they linked.
+
+ListenBrainz is free and needs no API key. A ListenBrainz user can connect
+Spotify on the
+[music services settings page](https://listenbrainz.org/settings/music-services/details/)
+so their plays are recorded automatically. Last.fm now requires a paid Pro subscription for API
+keys, so Last.fm support is only enabled when `LASTFM_API_KEY` is set.
 
 The Docker image is published to Docker Hub as
 [`andrewcgraves/lastfm-bot`](https://hub.docker.com/repository/docker/andrewcgraves/lastfm-bot).
@@ -11,9 +19,13 @@ The Docker image is published to Docker Hub as
 
 | Command | What it does |
 | --- | --- |
-| `/link-lastfm lastfm-username:<name>` | Links your Discord account to a Last.fm user (the name is checked against Last.fm first). |
+| `/link-listenbrainz listenbrainz-username:<name>` | Links your Discord account to a ListenBrainz user (the name is checked against ListenBrainz first). |
+| `/link-lastfm lastfm-username:<name>` | Links your Discord account to a Last.fm user (the name is checked against Last.fm first). Only registered when `LASTFM_API_KEY` is set. |
 | `/manual-trigger` | Posts this week's digest right now. |
 | `/ping` | Health check; replies with the gateway latency. |
+
+Each Discord account has one link. Linking again, on either service, replaces
+the previous link.
 
 ## Running
 
@@ -38,13 +50,14 @@ another path. Variables already set in the environment win over the file.
 | --- | --- | --- | --- |
 | `DISCORD_TOKEN` | yes | | Bot token. |
 | `CHANNEL_ID` | yes | | Channel the weekly digest is posted to. |
-| `LASTFM_API_KEY` | yes | | Last.fm API key. |
-| `TABLE_NAME` | yes | | DynamoDB table holding the account links (`discordID` number, `lastFMName` string). |
+| `TABLE_NAME` | yes | | DynamoDB table holding the account links (`discordID` number, plus a `lastFMName` or `listenBrainzName` string). Tables from earlier versions work as they are. |
+| `LASTFM_API_KEY` | | | Last.fm API key. Needs a Last.fm Pro subscription. Without it, Last.fm is disabled and `/link-lastfm` is not offered. |
+| `LISTENBRAINZ_TOKEN` | | | ListenBrainz user token (from your ListenBrainz settings). Optional: it raises the API rate limits. |
 | `AWS_REGION` | | `us-west-2` | Region of the table. AWS credentials are found the usual way (env vars, `~/.aws`, instance role). |
 | `SPOTIFY_ID` / `SPOTIFY_SECRET` | | | Spotify app credentials, used for artist thumbnails. Without them, embeds have no thumbnail. |
 | `DIGEST_SCHEDULE` | | `30 12 * * 6` | Cron expression for the weekly post (default: Saturdays 12:30). |
 | `DIGEST_TIMEZONE` | | `UTC` | IANA time zone for the schedule and the graph's days, e.g. `America/Los_Angeles`. |
-| `DIGEST_ACTIVITY_GRAPH` | | `false` | Attach a chart of scrobbles per day to the digest. |
+| `DIGEST_ACTIVITY_GRAPH` | | `false` | Attach a chart of plays per day to the digest. |
 | `HEALTH_PORT` | | `8080` (or `PORT`) | Port for `GET /healthz`. `off` disables it. |
 | `WATCHDOG_RECONNECT_AFTER` | | `5m` | Force a fresh gateway connection after the connection has been unhealthy this long. |
 | `WATCHDOG_EXIT_AFTER` | | `30m` | Exit (for a supervisor restart) after the connection has been unhealthy this long. `0` disables. |
@@ -63,12 +76,13 @@ attached to the Discord message directly, so Backblaze isn't needed.
   connection is retried with backoff, and only an invalid token makes the
   bot give up.
 - **No crashes from bad data:** every command, scheduled job and per-user
-  digest section is isolated with panic recovery. One user's Last.fm error
-  shows up as a note in their own embed and doesn't block everyone else's
-  digest.
-- **Timeouts and retries everywhere:** Last.fm, Spotify, DynamoDB and
-  Discord calls all have timeouts and retry transient failures. Last.fm
-  calls are rate limited.
+  digest section is isolated with panic recovery. One user's Last.fm or
+  ListenBrainz error shows up as a note in their own embed and doesn't block
+  everyone else's digest.
+- **Timeouts and retries everywhere:** Last.fm, ListenBrainz, Spotify,
+  DynamoDB and Discord calls all have timeouts and retry transient failures.
+  Last.fm and ListenBrainz calls are rate limited, and ListenBrainz's
+  `X-RateLimit-Reset-In` is honoured.
 - **Discord limits:** digests are split into messages of at most 10
   embeds / 6000 characters. Slash commands acknowledge within Discord's
   3-second window and send their result afterwards.
@@ -85,7 +99,9 @@ Code layout:
 - `main.go`: wiring, scheduler, graceful shutdown
 - `internal/bot`: Discord session, slash commands, watchdog, health endpoint
 - `internal/digest`: builds the digest embeds and the activity graph
+- `internal/listens`: the shared domain (services, listens, the `Source` interface)
 - `internal/lastfm`: Last.fm API client
+- `internal/listenbrainz`: ListenBrainz API client
 - `internal/artwork`: Spotify artist-image lookup
 - `internal/store`: DynamoDB account links
 - `internal/config`: environment configuration
