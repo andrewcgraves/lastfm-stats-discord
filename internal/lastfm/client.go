@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 )
 
 const (
@@ -26,14 +28,6 @@ const (
 	recentPageSize = 200 // the maximum Last.fm allows per page
 	maxRecentPages = 25
 )
-
-// Periods accepted by the user.getTop* methods.
-const (
-	PeriodWeek = "7day"
-)
-
-// ErrUserNotFound is returned when Last.fm does not know the requested user.
-var ErrUserNotFound = errors.New("last.fm user not found")
 
 // APIError is an error reported by the Last.fm API itself.
 type APIError struct {
@@ -55,7 +49,7 @@ func (e *APIError) temporary() bool {
 	return false
 }
 
-// Client talks to the Last.fm API.
+// Client talks to the Last.fm API. It implements listens.Source.
 type Client struct {
 	apiKey  string
 	baseURL string
@@ -66,6 +60,8 @@ type Client struct {
 	mu   sync.Mutex
 	next time.Time
 }
+
+var _ listens.Source = (*Client)(nil)
 
 // New returns a client authenticated with apiKey.
 func New(apiKey string) *Client {
@@ -78,142 +74,58 @@ func New(apiKey string) *Client {
 	}
 }
 
-// Track is one entry of a user's top tracks.
-type Track struct {
-	Rank      int
-	Name      string
-	Artist    string
-	PlayCount int
-	URL       string
-}
-
-// Artist is one entry of a user's top artists.
-type Artist struct {
-	Rank      int
-	Name      string
-	PlayCount int
-	URL       string
-}
-
-// UserInfo is the subset of user.getInfo the bot uses.
-type UserInfo struct {
-	Name      string
-	PlayCount int
-	URL       string
-}
-
-// UserInfo returns profile information, or ErrUserNotFound.
-func (c *Client) UserInfo(ctx context.Context, user string) (*UserInfo, error) {
+// Lookup returns Last.fm's canonical spelling of user, or an error wrapping
+// listens.ErrUserNotFound.
+func (c *Client) Lookup(ctx context.Context, user string) (string, error) {
 	var resp struct {
 		User struct {
-			Name      string  `json:"name"`
-			PlayCount flexInt `json:"playcount"`
-			URL       string  `json:"url"`
+			Name string `json:"name"`
 		} `json:"user"`
 	}
 	if err := c.call(ctx, "user.getInfo", url.Values{"user": {user}}, &resp); err != nil {
-		return nil, err
+		return "", err
 	}
-	return &UserInfo{Name: resp.User.Name, PlayCount: int(resp.User.PlayCount), URL: resp.User.URL}, nil
-}
-
-// TopTracks returns the user's most played tracks over period.
-func (c *Client) TopTracks(ctx context.Context, user, period string, limit int) ([]Track, error) {
-	var resp struct {
-		TopTracks struct {
-			Track oneOrMany[struct {
-				Name      string  `json:"name"`
-				PlayCount flexInt `json:"playcount"`
-				URL       string  `json:"url"`
-				Artist    struct {
-					Name string `json:"name"`
-				} `json:"artist"`
-				Attr struct {
-					Rank flexInt `json:"rank"`
-				} `json:"@attr"`
-			}] `json:"track"`
-		} `json:"toptracks"`
+	if resp.User.Name == "" {
+		return user, nil
 	}
-	params := url.Values{"user": {user}, "period": {period}, "limit": {strconv.Itoa(limit)}}
-	if err := c.call(ctx, "user.getTopTracks", params, &resp); err != nil {
-		return nil, err
-	}
-	tracks := make([]Track, 0, len(resp.TopTracks.Track))
-	for i, t := range resp.TopTracks.Track {
-		rank := int(t.Attr.Rank)
-		if rank == 0 {
-			rank = i + 1
-		}
-		tracks = append(tracks, Track{Rank: rank, Name: t.Name, Artist: t.Artist.Name, PlayCount: int(t.PlayCount), URL: t.URL})
-	}
-	return tracks, nil
-}
-
-// TopArtists returns the user's most played artists over period.
-func (c *Client) TopArtists(ctx context.Context, user, period string, limit int) ([]Artist, error) {
-	var resp struct {
-		TopArtists struct {
-			Artist oneOrMany[struct {
-				Name      string  `json:"name"`
-				PlayCount flexInt `json:"playcount"`
-				URL       string  `json:"url"`
-				Attr      struct {
-					Rank flexInt `json:"rank"`
-				} `json:"@attr"`
-			}] `json:"artist"`
-		} `json:"topartists"`
-	}
-	params := url.Values{"user": {user}, "period": {period}, "limit": {strconv.Itoa(limit)}}
-	if err := c.call(ctx, "user.getTopArtists", params, &resp); err != nil {
-		return nil, err
-	}
-	artists := make([]Artist, 0, len(resp.TopArtists.Artist))
-	for i, a := range resp.TopArtists.Artist {
-		rank := int(a.Attr.Rank)
-		if rank == 0 {
-			rank = i + 1
-		}
-		artists = append(artists, Artist{Rank: rank, Name: a.Name, PlayCount: int(a.PlayCount), URL: a.URL})
-	}
-	return artists, nil
+	return resp.User.Name, nil
 }
 
 type recentTracksResponse struct {
 	RecentTracks struct {
 		Track oneOrMany[struct {
+			Name   string `json:"name"`
+			Artist struct {
+				Name string `json:"#text"`
+			} `json:"artist"`
 			Date *struct {
 				UTS flexInt `json:"uts"`
 			} `json:"date"`
 		}] `json:"track"`
 		Attr struct {
-			Total      flexInt `json:"total"`
 			TotalPages flexInt `json:"totalPages"`
 		} `json:"@attr"`
 	} `json:"recenttracks"`
 }
 
-// ScrobbleCount returns how many scrobbles the user recorded in [from, to].
-func (c *Client) ScrobbleCount(ctx context.Context, user string, from, to time.Time) (int, error) {
-	var resp recentTracksResponse
-	if err := c.call(ctx, "user.getRecentTracks", recentParams(user, from, to, 1, 1), &resp); err != nil {
-		return 0, err
-	}
-	return int(resp.RecentTracks.Attr.Total), nil
-}
-
-// Scrobbles returns the timestamp of every scrobble in [from, to]. The
-// currently-playing track (which has no timestamp) is skipped.
-func (c *Client) Scrobbles(ctx context.Context, user string, from, to time.Time) ([]time.Time, error) {
-	var out []time.Time
+// Listens returns every scrobble in [from, to]. The currently-playing track
+// (which has no timestamp) is skipped.
+func (c *Client) Listens(ctx context.Context, user string, from, to time.Time) ([]listens.Listen, error) {
+	var out []listens.Listen
 	for page := 1; page <= maxRecentPages; page++ {
 		var resp recentTracksResponse
-		if err := c.call(ctx, "user.getRecentTracks", recentParams(user, from, to, page, recentPageSize), &resp); err != nil {
+		if err := c.call(ctx, "user.getRecentTracks", recentParams(user, from, to, page), &resp); err != nil {
 			return nil, err
 		}
 		for _, t := range resp.RecentTracks.Track {
-			if t.Date != nil && t.Date.UTS > 0 {
-				out = append(out, time.Unix(int64(t.Date.UTS), 0))
+			if t.Date == nil || t.Date.UTS <= 0 {
+				continue
 			}
+			at := time.Unix(int64(t.Date.UTS), 0)
+			if at.Before(from) || at.After(to) {
+				continue
+			}
+			out = append(out, listens.Listen{At: at, Track: t.Name, Artist: t.Artist.Name})
 		}
 		if page >= int(resp.RecentTracks.Attr.TotalPages) {
 			break
@@ -222,13 +134,13 @@ func (c *Client) Scrobbles(ctx context.Context, user string, from, to time.Time)
 	return out, nil
 }
 
-func recentParams(user string, from, to time.Time, page, limit int) url.Values {
+func recentParams(user string, from, to time.Time, page int) url.Values {
 	return url.Values{
 		"user":  {user},
 		"from":  {strconv.FormatInt(from.Unix(), 10)},
 		"to":    {strconv.FormatInt(to.Unix(), 10)},
 		"page":  {strconv.Itoa(page)},
-		"limit": {strconv.Itoa(limit)},
+		"limit": {strconv.Itoa(recentPageSize)},
 	}
 }
 
@@ -293,7 +205,7 @@ func (c *Client) do(ctx context.Context, method string, params url.Values, out a
 	if json.Unmarshal(body, &apiErr) == nil && apiErr.Error != 0 {
 		e := &APIError{Code: apiErr.Error, Message: apiErr.Message}
 		if e.Code == 6 && strings.Contains(strings.ToLower(e.Message), "user not found") {
-			return false, errors.Join(ErrUserNotFound, e)
+			return false, errors.Join(listens.ErrUserNotFound, e)
 		}
 		return e.temporary(), e
 	}

@@ -23,7 +23,12 @@ type Config struct {
 	DiscordToken string
 	ChannelID    string
 
+	// LastFMAPIKey enables Last.fm when set. Last.fm API keys need a paid
+	// Pro subscription.
 	LastFMAPIKey string
+	// ListenBrainzToken is optional: ListenBrainz reads need no key, but a
+	// token raises the rate limits.
+	ListenBrainzToken string
 
 	SpotifyID     string
 	SpotifySecret string
@@ -83,12 +88,14 @@ func FromEnv() (*Config, error) {
 	c := &Config{
 		DiscordToken:   strings.TrimPrefix(req("DISCORD_TOKEN"), "Bot "),
 		ChannelID:      req("CHANNEL_ID"),
-		LastFMAPIKey:   req("LASTFM_API_KEY"),
 		TableName:      req("TABLE_NAME"),
 		SpotifyID:      strings.TrimSpace(os.Getenv("SPOTIFY_ID")),
 		SpotifySecret:  strings.TrimSpace(os.Getenv("SPOTIFY_SECRET")),
 		AWSRegion:      envOr("AWS_REGION", "us-west-2"),
 		DigestSchedule: envOr("DIGEST_SCHEDULE", "30 12 * * 6"), // Saturdays 12:30
+
+		LastFMAPIKey:      strings.TrimSpace(os.Getenv("LASTFM_API_KEY")),
+		ListenBrainzToken: strings.TrimSpace(os.Getenv("LISTENBRAINZ_TOKEN")),
 	}
 
 	if _, err := cron.ParseStandard(c.DigestSchedule); err != nil {

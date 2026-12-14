@@ -10,36 +10,54 @@ import (
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/digest"
-	"github.com/andrewcgraves/lastfm-stats-discord/internal/lastfm"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
 	"github.com/bwmarrin/discordgo"
 )
 
 type commandHandler func(s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger)
 
-// Commands are the slash commands registered in every guild.
-var Commands = []*discordgo.ApplicationCommand{
-	{
-		Name:        "ping",
-		Description: "Ping test command",
-	},
-	{
-		Name:        "link-lastfm",
-		Description: "Register your lastfm username with your discord account",
-		Options: []*discordgo.ApplicationCommandOption{
-			{
+// linkCommand is the slash command that links an account on one service.
+type linkCommand struct {
+	service listens.Service
+	name    string
+	option  string
+}
+
+var linkCommands = []linkCommand{
+	{service: listens.LastFM, name: "link-lastfm", option: "lastfm-username"},
+	{service: listens.ListenBrainz, name: "link-listenbrainz", option: "listenbrainz-username"},
+}
+
+// commandSet returns the slash commands to register and their handlers: one
+// link command per configured service, plus the service-independent ones.
+func (b *Bot) commandSet() ([]*discordgo.ApplicationCommand, map[string]commandHandler) {
+	cmds := []*discordgo.ApplicationCommand{{Name: "ping", Description: "Ping test command"}}
+	handlers := map[string]commandHandler{"ping": b.handlePing}
+	for _, lc := range linkCommands {
+		if _, ok := b.sources[lc.service]; !ok {
+			continue
+		}
+		label := lc.service.Label()
+		cmds = append(cmds, &discordgo.ApplicationCommand{
+			Name:        lc.name,
+			Description: fmt.Sprintf("Link your %s account to your Discord account", label),
+			Options: []*discordgo.ApplicationCommandOption{{
 				Type:        discordgo.ApplicationCommandOptionString,
-				Name:        "lastfm-username",
-				Description: "Last.fm Username",
+				Name:        lc.option,
+				Description: label + " username",
 				Required:    true,
 				MaxLength:   64,
-			},
-		},
-	},
-	{
+			}},
+		})
+		handlers[lc.name] = b.linkHandler(lc.service)
+	}
+	cmds = append(cmds, &discordgo.ApplicationCommand{
 		Name:        "manual-trigger",
-		Description: "get the weekly lastfm stats for registered users",
-	},
+		Description: "Post this week's listening digest now",
+	})
+	handlers["manual-trigger"] = b.handleManualTrigger
+	return cmds, handlers
 }
 
 // Interaction tokens are valid for 15 minutes; leave headroom to reply.
@@ -50,51 +68,54 @@ func (b *Bot) handlePing(s *discordgo.Session, i *discordgo.InteractionCreate, l
 	b.respond(s, i, log, &discordgo.InteractionResponseData{Content: content})
 }
 
-func (b *Bot) handleLinkLastFM(s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger) {
-	if !b.deferResponse(s, i, log, false) {
-		return
-	}
-	ctx, cancel := context.WithTimeout(b.ctx, time.Minute)
-	defer cancel()
+// linkHandler links the caller's Discord account to an account on service,
+// replacing any earlier link.
+func (b *Bot) linkHandler(service listens.Service) commandHandler {
+	label := service.Label()
+	return func(s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger) {
+		if !b.deferResponse(s, i, log, false) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(b.ctx, time.Minute)
+		defer cancel()
 
-	user := interactionUser(i)
-	discordID, err := strconv.ParseInt(user.ID, 10, 64)
-	if err != nil {
-		log.Error("parsing discord user id", "id", user.ID, "err", err)
-		b.editResponse(s, i, log, "Couldn't work out who you are. Please try again.")
-		return
-	}
+		user := interactionUser(i)
+		discordID, err := strconv.ParseInt(user.ID, 10, 64)
+		if err != nil {
+			log.Error("parsing discord user id", "id", user.ID, "err", err)
+			b.editResponse(s, i, log, "Couldn't work out who you are. Please try again.")
+			return
+		}
 
-	var name string
-	if opts := i.ApplicationCommandData().Options; len(opts) > 0 {
-		name = strings.TrimSpace(opts[0].StringValue())
-	}
-	if name == "" {
-		b.editResponse(s, i, log, "Please give me your Last.fm username.")
-		return
-	}
+		var name string
+		if opts := i.ApplicationCommandData().Options; len(opts) > 0 {
+			name = strings.TrimSpace(opts[0].StringValue())
+		}
+		if name == "" {
+			b.editResponse(s, i, log, fmt.Sprintf("Please give me your %s username.", label))
+			return
+		}
 
-	info, err := b.lastfm.UserInfo(ctx, name)
-	switch {
-	case errors.Is(err, lastfm.ErrUserNotFound):
-		b.editResponse(s, i, log, fmt.Sprintf("I couldn't find a Last.fm user called `%s`. Check the spelling and try again.", name))
-		return
-	case err != nil:
-		log.Error("looking up last.fm user", "lastfm_user", name, "err", err)
-		b.editResponse(s, i, log, "Last.fm isn't responding right now. Please try again in a few minutes.")
-		return
-	}
-	if info.Name != "" {
-		name = info.Name // use Last.fm's canonical capitalisation
-	}
+		canonical, err := b.sources[service].Lookup(ctx, name)
+		switch {
+		case errors.Is(err, listens.ErrUserNotFound):
+			b.editResponse(s, i, log, fmt.Sprintf("I couldn't find a %s user called `%s`. Check the spelling and try again.", label, name))
+			return
+		case err != nil:
+			log.Error("looking up user", "service", service, "user", name, "err", err)
+			b.editResponse(s, i, log, fmt.Sprintf("%s isn't responding right now. Please try again in a few minutes.", label))
+			return
+		}
+		name = canonical
 
-	if err := b.store.LinkUser(ctx, store.User{DiscordID: discordID, LastFMName: name}); err != nil {
-		log.Error("saving link", "lastfm_user", name, "err", err)
-		b.editResponse(s, i, log, "There was an unexpected error saving your link. Please try again.")
-		return
+		if err := b.store.LinkUser(ctx, store.User{DiscordID: discordID, Service: service, Name: name}); err != nil {
+			log.Error("saving link", "service", service, "user", name, "err", err)
+			b.editResponse(s, i, log, "There was an unexpected error saving your link. Please try again.")
+			return
+		}
+		log.Info("linked account", "service", service, "user", name)
+		b.editResponse(s, i, log, fmt.Sprintf("(<@%d>) :link: (%s)", discordID, digest.Escape(name)))
 	}
-	log.Info("linked last.fm account", "lastfm_user", name)
-	b.editResponse(s, i, log, fmt.Sprintf("(<@%d>) :link: (%s)", discordID, digest.Escape(name)))
 }
 
 func (b *Bot) handleManualTrigger(s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger) {
@@ -172,7 +193,7 @@ func (b *Bot) RunScheduledDigest(ctx context.Context) {
 		notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		_, _ = b.s.ChannelMessageSend(b.channelID,
-			"I couldn't build this week's digest (Last.fm or the database is unavailable). Try `/manual-trigger` later.",
+			"I couldn't build this week's digest. Try `/manual-trigger` later.",
 			discordgo.WithContext(notifyCtx))
 		return
 	}

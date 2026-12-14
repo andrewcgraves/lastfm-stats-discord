@@ -2,17 +2,19 @@
 package digest
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
-	"net/url"
+	"maps"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/artwork"
-	"github.com/andrewcgraves/lastfm-stats-discord/internal/lastfm"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
 	"github.com/bwmarrin/discordgo"
 )
@@ -20,15 +22,14 @@ import (
 const (
 	topN           = 5
 	perUserTimeout = 90 * time.Second
-	embedColor     = 0xD51007 // Last.fm red
+	window         = 7 * 24 * time.Hour
+	brandColor     = 0xD51007 // Last.fm red, for embeds that belong to no one service
+	errorColor     = 0x808080
 )
 
-// LastFM is the subset of the Last.fm client the digest needs.
-type LastFM interface {
-	TopTracks(ctx context.Context, user, period string, limit int) ([]lastfm.Track, error)
-	TopArtists(ctx context.Context, user, period string, limit int) ([]lastfm.Artist, error)
-	ScrobbleCount(ctx context.Context, user string, from, to time.Time) (int, error)
-	Scrobbles(ctx context.Context, user string, from, to time.Time) ([]time.Time, error)
+var serviceColor = map[listens.Service]int{
+	listens.LastFM:       0xD51007,
+	listens.ListenBrainz: 0xEB743B,
 }
 
 // Users lists the linked accounts.
@@ -38,12 +39,12 @@ type Users interface {
 
 // Builder assembles digests. All fields except Graph and Location are required.
 type Builder struct {
-	LastFM  LastFM
+	Sources listens.Sources
 	Artwork artwork.Finder
 	Users   Users
 	Log     *slog.Logger
 
-	// Graph adds a chart of daily scrobbles per user.
+	// Graph adds a chart of daily plays per user.
 	Graph bool
 	// Location decides where day boundaries fall in the graph. Defaults to UTC.
 	Location *time.Location
@@ -64,6 +65,12 @@ type Digest struct {
 	Files  []File
 }
 
+// userListens is a user whose week of listens was fetched.
+type userListens struct {
+	user    store.User
+	listens []listens.Listen
+}
+
 // Build creates the digest for every linked user. A failure for one user is
 // reported inside that user's embed rather than aborting the whole digest; an
 // error is returned only when nothing useful can be produced.
@@ -73,40 +80,44 @@ func (b *Builder) Build(ctx context.Context) (*Digest, error) {
 		return nil, fmt.Errorf("listing linked users: %w", err)
 	}
 	sort.SliceStable(users, func(i, j int) bool {
-		return strings.ToLower(users[i].LastFMName) < strings.ToLower(users[j].LastFMName)
+		return strings.ToLower(users[i].Name) < strings.ToLower(users[j].Name)
 	})
 
 	now := time.Now()
 	if b.now != nil {
 		now = b.now()
 	}
-	from := now.Add(-7 * 24 * time.Hour)
 
 	d := &Digest{}
 	if len(users) == 0 {
 		d.Embeds = append(d.Embeds, &discordgo.MessageEmbed{
 			Title:       "Weekly digest",
-			Description: "Nobody has linked a Last.fm account yet. Use `/link-lastfm` to join in.",
-			Color:       embedColor,
+			Description: b.emptyText(),
+			Color:       brandColor,
 		})
 		return d, nil
 	}
 
+	var fetched []userListens
 	for _, u := range users {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		d.Embeds = append(d.Embeds, b.userEmbed(ctx, u, from, now))
+		embed, ls, ok := b.userSection(ctx, u, now.Add(-window), now)
+		d.Embeds = append(d.Embeds, embed)
+		if ok {
+			fetched = append(fetched, userListens{u, ls})
+		}
 	}
 
 	if b.Graph {
-		if f, err := b.activityGraph(ctx, users, now); err != nil {
+		if f, err := b.activityGraph(fetched, now); err != nil {
 			b.Log.Warn("skipping activity graph", "err", err)
 		} else if f != nil {
 			d.Files = append(d.Files, *f)
 			d.Embeds = append(d.Embeds, &discordgo.MessageEmbed{
-				Title: "Scrobbles per day",
-				Color: embedColor,
+				Title: "Plays per day",
+				Color: brandColor,
 				Image: &discordgo.MessageEmbedImage{URL: "attachment://" + f.Name},
 			})
 		}
@@ -114,63 +125,68 @@ func (b *Builder) Build(ctx context.Context) (*Digest, error) {
 	return d, nil
 }
 
-func (b *Builder) userEmbed(ctx context.Context, u store.User, from, to time.Time) (embed *discordgo.MessageEmbed) {
-	log := b.Log.With("lastfm_user", u.LastFMName, "discord_id", u.DiscordID)
+// emptyText invites members to link through each configured service.
+func (b *Builder) emptyText() string {
+	var cmds []string
+	for _, s := range slices.Sorted(maps.Keys(b.Sources)) {
+		cmds = append(cmds, fmt.Sprintf("`/link-%s`", s))
+	}
+	return fmt.Sprintf("Nobody has linked an account yet. Use %s to join in.", strings.Join(cmds, " or "))
+}
+
+// userSection fetches u's listens in [from, to] and renders their embed. ok
+// reports whether the listens were fetched; on failure the embed says so.
+func (b *Builder) userSection(ctx context.Context, u store.User, from, to time.Time) (embed *discordgo.MessageEmbed, ls []listens.Listen, ok bool) {
+	log := b.Log.With("service", u.Service, "user", u.Name, "discord_id", u.DiscordID)
 	ctx, cancel := context.WithTimeout(ctx, perUserTimeout)
 	defer cancel()
 
 	defer func() {
 		if r := recover(); r != nil {
 			log.Error("panic while building user digest", "panic", r, "stack", string(debug.Stack()))
-			embed = errorEmbed(u)
+			embed, ls, ok = errorEmbed(u), nil, false
 		}
 	}()
 
-	tracks, err := b.LastFM.TopTracks(ctx, u.LastFMName, lastfm.PeriodWeek, topN)
-	if err != nil {
-		log.Error("fetching top tracks", "err", err)
-		return errorEmbed(u)
+	src, configured := b.Sources[u.Service]
+	if !configured {
+		log.Warn("user is linked to a service that is not configured")
+		return errorEmbed(u), nil, false
 	}
-	artists, err := b.LastFM.TopArtists(ctx, u.LastFMName, lastfm.PeriodWeek, topN)
+	ls, err := src.Listens(ctx, u.Name, from, to)
 	if err != nil {
-		log.Error("fetching top artists", "err", err)
-		return errorEmbed(u)
+		log.Error("fetching listens", "err", err)
+		return errorEmbed(u), nil, false
 	}
-	plays, err := b.LastFM.ScrobbleCount(ctx, u.LastFMName, from, to)
-	if err != nil {
-		// Not fatal: the rest of the embed is still useful.
-		log.Warn("fetching scrobble count", "err", err)
-		plays = -1
-	}
+	return b.userEmbed(ctx, log, u, ls), ls, true
+}
 
-	embed = &discordgo.MessageEmbed{
-		Title: truncate(fmt.Sprintf("%s's plays: %s", u.LastFMName, playsLabel(plays)), 256),
-		URL:   "https://www.last.fm/user/" + url.PathEscape(u.LastFMName),
-		Color: embedColor,
+func (b *Builder) userEmbed(ctx context.Context, log *slog.Logger, u store.User, ls []listens.Listen) *discordgo.MessageEmbed {
+	embed := &discordgo.MessageEmbed{
+		Title: truncate(fmt.Sprintf("%s's plays: %d", u.Name, len(ls)), 256),
+		URL:   u.Service.ProfileURL(u.Name),
+		Color: serviceColor[u.Service],
 	}
-
-	if len(tracks) == 0 {
+	if len(ls) == 0 {
 		embed.Description = fmt.Sprintf("**<@%d> listened to nothing this week...**", u.DiscordID)
 		return embed
 	}
 
+	tracks := top(ls, topN, func(l listens.Listen) entry { return entry{Track: l.Track, Artist: l.Artist} })
+	artists := top(ls, topN, func(l listens.Listen) entry { return entry{Artist: l.Artist} })
+
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "**<@%d>'s top listens.**", u.DiscordID)
-	for _, t := range tracks {
-		fmt.Fprintf(&sb, "\n%d. %s by *%s* (%d)", t.Rank, Escape(t.Name), Escape(t.Artist), t.PlayCount)
+	for i, t := range tracks {
+		fmt.Fprintf(&sb, "\n%d. %s by *%s* (%d)", i+1, Escape(t.Track), Escape(t.Artist), t.Plays)
 	}
-	if len(artists) > 0 {
-		sb.WriteString("\n\n**Top Artists.**")
-		for _, a := range artists {
-			fmt.Fprintf(&sb, "\n%d. %s (%d)", a.Rank, Escape(a.Name), a.PlayCount)
-		}
+	sb.WriteString("\n\n**Top Artists.**")
+	for i, a := range artists {
+		fmt.Fprintf(&sb, "\n%d. %s (%d)", i+1, Escape(a.Artist), a.Plays)
 	}
 	embed.Description = truncate(sb.String(), 4096)
 
-	topArtist := tracks[0].Artist
-	if len(artists) > 0 {
-		topArtist = artists[0].Name
-	}
+	topArtist := artists[0].Artist
 	if img, err := b.Artwork.ArtistImage(ctx, topArtist); err != nil {
 		log.Warn("looking up artist image", "artist", topArtist, "err", err)
 	} else if img != "" {
@@ -179,20 +195,55 @@ func (b *Builder) userEmbed(ctx context.Context, u store.User, from, to time.Tim
 	return embed
 }
 
-func errorEmbed(u store.User) *discordgo.MessageEmbed {
-	return &discordgo.MessageEmbed{
-		Title:       truncate(u.LastFMName, 256),
-		URL:         "https://www.last.fm/user/" + url.PathEscape(u.LastFMName),
-		Description: fmt.Sprintf("Couldn't load <@%d>'s stats from Last.fm this time. :warning:", u.DiscordID),
-		Color:       0x808080,
-	}
+// entry is what top counts: a track (Track and Artist) or an artist (Artist only).
+type entry struct {
+	Track, Artist string
 }
 
-func playsLabel(n int) string {
-	if n < 0 {
-		return "?"
+type tally struct {
+	entry
+	Plays int
+	last  time.Time
+}
+
+// top counts ls by key and returns the n most played entries: most plays
+// first, then the most recently played, then by name.
+func top(ls []listens.Listen, n int, key func(listens.Listen) entry) []tally {
+	byEntry := map[entry]*tally{}
+	for _, l := range ls {
+		k := key(l)
+		t, ok := byEntry[k]
+		if !ok {
+			t = &tally{entry: k}
+			byEntry[k] = t
+		}
+		t.Plays++
+		if l.At.After(t.last) {
+			t.last = l.At
+		}
 	}
-	return fmt.Sprint(n)
+	out := make([]tally, 0, len(byEntry))
+	for _, t := range byEntry {
+		out = append(out, *t)
+	}
+	slices.SortFunc(out, func(a, b tally) int {
+		return cmp.Or(
+			cmp.Compare(b.Plays, a.Plays),
+			b.last.Compare(a.last),
+			cmp.Compare(a.Track, b.Track),
+			cmp.Compare(a.Artist, b.Artist),
+		)
+	})
+	return out[:min(n, len(out))]
+}
+
+func errorEmbed(u store.User) *discordgo.MessageEmbed {
+	return &discordgo.MessageEmbed{
+		Title:       truncate(u.Name, 256),
+		URL:         u.Service.ProfileURL(u.Name),
+		Description: fmt.Sprintf("Couldn't load <@%d>'s stats from %s this time. :warning:", u.DiscordID, u.Service.Label()),
+		Color:       errorColor,
+	}
 }
 
 var markdownEscaper = strings.NewReplacer(
