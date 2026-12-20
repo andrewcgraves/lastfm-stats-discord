@@ -22,7 +22,7 @@ The Docker image is published to Docker Hub as
 | `/link-listenbrainz listenbrainz-username:<name>` | Links your Discord account to a ListenBrainz user (the name is checked against ListenBrainz first). |
 | `/link-lastfm lastfm-username:<name>` | Links your Discord account to a Last.fm user (the name is checked against Last.fm first). Only registered when `LASTFM_API_KEY` is set. |
 | `/manual-trigger` | Posts this week's digest right now. |
-| `/ping` | Health check; replies with the gateway latency. |
+| `/ping` | Health check; replies with the round-trip time to Discord. |
 
 Each Discord account has one link. Linking again, on either service, replaces
 the previous link.

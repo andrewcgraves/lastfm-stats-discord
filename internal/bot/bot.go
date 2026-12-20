@@ -148,7 +148,6 @@ func (b *Bot) Close() {
 type Status struct {
 	Connected        bool      `json:"connected"`
 	LastHeartbeatAck time.Time `json:"last_heartbeat_ack"`
-	Latency          string    `json:"latency"`
 	Reason           string    `json:"reason,omitempty"`
 }
 
@@ -160,10 +159,11 @@ func (b *Bot) Healthy() Status {
 		b.s.RLock()
 		ready := b.s.DataReady
 		ack := b.s.LastHeartbeatAck
-		sent := b.s.LastHeartbeatSent
 		b.s.RUnlock()
 
-		st := Status{Connected: ready, LastHeartbeatAck: ack, Latency: ack.Sub(sent).Round(time.Millisecond).String()}
+		// LastHeartbeatSent is guarded by a lock discordgo keeps private, so it
+		// cannot be read safely here.
+		st := Status{Connected: ready, LastHeartbeatAck: ack}
 		switch {
 		case !ready:
 			st.Reason = "gateway not connected"
