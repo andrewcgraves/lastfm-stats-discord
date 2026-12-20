@@ -40,9 +40,9 @@ docker run -d --name lastfm-bot --restart unless-stopped \
 platform's equivalent). If the bot cannot recover its Discord connection on
 its own, it exits on purpose so that the restart gives it a clean slate.
 
-Variables can also come from a `.env` file. By default the bot reads
-`/.aws/config/.env` (the original deployment's path); set `ENV_FILE` to use
-another path. Variables already set in the environment win over the file.
+Variables can also come from a `.env` file: the bot reads `.env` in its
+working directory, plus the file named by `ENV_FILE` if set. Variables already
+set in the environment win over the file.
 
 ### Configuration
 
@@ -50,10 +50,9 @@ another path. Variables already set in the environment win over the file.
 | --- | --- | --- | --- |
 | `DISCORD_TOKEN` | yes | | Bot token. |
 | `CHANNEL_ID` | yes | | Channel the weekly digest is posted to. |
-| `TABLE_NAME` | yes | | DynamoDB table holding the account links (`discordID` number, plus a `lastFMName` or `listenBrainzName` string). Tables from earlier versions work as they are. |
+| `DATABASE_URL` | yes | | Postgres connection string for the account links. On Railway, set it to `${{Postgres.DATABASE_URL}}`. The bot creates its `links` table itself. |
 | `LASTFM_API_KEY` | | | Last.fm API key. Needs a Last.fm Pro subscription. Without it, Last.fm is disabled and `/link-lastfm` is not offered. |
 | `LISTENBRAINZ_TOKEN` | | | ListenBrainz user token (from your ListenBrainz settings). Optional: it raises the API rate limits. |
-| `AWS_REGION` | | `us-west-2` | Region of the table. AWS credentials are found the usual way (env vars, `~/.aws`, instance role). |
 | `SPOTIFY_ID` / `SPOTIFY_SECRET` | | | Spotify app credentials, used for artist thumbnails. Without them, embeds have no thumbnail. |
 | `DIGEST_SCHEDULE` | | `30 12 * * 6` | Cron expression for the weekly post (default: Saturdays 12:30). |
 | `DIGEST_TIMEZONE` | | `UTC` | IANA time zone for the schedule and the graph's days, e.g. `America/Los_Angeles`. |
@@ -63,7 +62,8 @@ another path. Variables already set in the environment win over the file.
 | `WATCHDOG_EXIT_AFTER` | | `30m` | Exit (for a supervisor restart) after the connection has been unhealthy this long. `0` disables. |
 | `LOG_LEVEL` | | `info` | `debug`, `info`, `warn` or `error`. |
 
-`LASTFM_API_SECRET` and `BACKBLAZE_*` are no longer used. The graph is now
+`TABLE_NAME`, `AWS_REGION`, `LASTFM_API_SECRET` and `BACKBLAZE_*` are no
+longer used. The graph is now
 attached to the Discord message directly, so Backblaze isn't needed.
 
 ## How it stays up
@@ -74,13 +74,14 @@ attached to the Discord message directly, so Backblaze isn't needed.
   `WATCHDOG_EXIT_AFTER`, the process exits so it can be restarted.
 - **Startup:** startup does not crash-loop during a Discord outage. The
   connection is retried with backoff, and only an invalid token makes the
-  bot give up.
+  bot give up. If Postgres is down, the bot starts anyway and creates its
+  table once Postgres is back.
 - **No crashes from bad data:** every command, scheduled job and per-user
   digest section is isolated with panic recovery. One user's Last.fm or
   ListenBrainz error shows up as a note in their own embed and doesn't block
   everyone else's digest.
-- **Timeouts and retries everywhere:** Last.fm, ListenBrainz, Spotify,
-  DynamoDB and Discord calls all have timeouts and retry transient failures.
+- **Timeouts and retries everywhere:** Last.fm, ListenBrainz, Spotify
+  and Discord calls all have timeouts and retry transient failures.
   Last.fm and ListenBrainz calls are rate limited, and ListenBrainz's
   `X-RateLimit-Reset-In` is honoured.
 - **Discord limits:** digests are split into messages of at most 10
@@ -99,10 +100,17 @@ go run .            # reads .env in the working directory too
 Tool versions are pinned in the `Makefile`. `.golangci.yml` holds the lint rules,
 including which package may import which. `AGENTS.md` lists what each check enforces.
 
+The store tests need a Postgres and skip without one. CI provides one. Locally:
+
+```sh
+docker run -d --rm --name pg-test -e POSTGRES_PASSWORD=pg -p 55432:5432 postgres:17-alpine
+TEST_DATABASE_URL='postgres://postgres:pg@localhost:55432/postgres?sslmode=disable' make check
+```
+
 ### Testing in your own server with Docker
 
-`compose.local.yaml` runs the bot built from your checkout against
-DynamoDB Local, so you need no AWS account and never touch the real table.
+`compose.local.yaml` runs the bot built from your checkout against its own
+Postgres, so it never touches the real database.
 
 1. Create a separate test bot in the
    [Discord developer portal](https://discord.com/developers/applications) and
@@ -123,5 +131,22 @@ Code layout:
 - `internal/lastfm`: Last.fm API client
 - `internal/listenbrainz`: ListenBrainz API client
 - `internal/artwork`: Spotify artist-image lookup
-- `internal/store`: DynamoDB account links
+- `internal/store`: Postgres account links, and the reader for the old DynamoDB export
 - `internal/config`: environment configuration
+
+## Moving from DynamoDB
+
+Earlier versions kept the links in DynamoDB. To copy them into Postgres once:
+
+1. In AWS CloudShell, run
+   `aws dynamodb scan --table-name discord-lastfm-map --output json > links.json`
+   and download `links.json`.
+2. In Railway, open the Postgres service and enable a TCP proxy
+   (Settings → Networking → TCP Proxy). This gives it a `DATABASE_PUBLIC_URL`.
+3. From your checkout, run
+   `DATABASE_URL='<DATABASE_PUBLIC_URL>' go run . import-dynamo links.json`.
+   Pass `-` instead of a file name to read the scan from stdin.
+4. Remove the TCP proxy.
+
+The import only adds accounts that have no link yet, so links made in Postgres
+since the move are kept, and running it again is safe.

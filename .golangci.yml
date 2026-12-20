@@ -26,8 +26,8 @@ linters:
               desc: listens is the shared domain and imports no other package of this module. Move the dependency to the caller.
             - pkg: github.com/bwmarrin/discordgo
               desc: listens knows nothing about Discord. Put Discord types in internal/bot or internal/digest.
-            - pkg: github.com/aws/aws-sdk-go-v2
-              desc: listens knows nothing about storage. Put AWS calls in internal/store.
+            - pkg: github.com/jackc/pgx
+              desc: listens knows nothing about storage. Put database calls in internal/store.
         adapters:
           files:
             - "**/internal/lastfm/**"
@@ -67,7 +67,7 @@ linters:
         storage:
           files:
             - "!**/internal/store/**"
-            - "!**/main.go"
+            - "!**/internal/pgtest/**"
           deny:
-            - pkg: github.com/aws/aws-sdk-go-v2
-              desc: only internal/store talks to AWS. Add a method to the store and call that.
+            - pkg: github.com/jackc/pgx
+              desc: only internal/store talks to the database. Add a method to the store and call that.

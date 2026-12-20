@@ -11,7 +11,7 @@ ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /discord-bot .
 
 FROM alpine:3.24
-# ca-certificates for TLS to Discord/Last.fm/Spotify/AWS; tzdata for DIGEST_TIMEZONE.
+# ca-certificates for TLS to Discord/Last.fm/ListenBrainz/Spotify/Postgres; tzdata for DIGEST_TIMEZONE.
 RUN apk add --no-cache ca-certificates tzdata
 COPY --from=build /discord-bot /discord-bot
 

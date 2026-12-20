@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata" // DIGEST_TIMEZONE works even in minimal containers
@@ -30,18 +32,19 @@ import (
 var version = "dev"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		os.Exit(healthcheck())
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(healthcheck())
+		case "import-dynamo":
+			os.Exit(runImport(os.Args[2:]))
+		}
 	}
 	os.Exit(run())
 }
 
 func loadEnv() {
-	envFile := config.DefaultEnvFile
-	if v := os.Getenv("ENV_FILE"); v != "" {
-		envFile = v
-	}
-	for _, f := range []string{envFile, ".env"} {
+	for _, f := range []string{os.Getenv("ENV_FILE"), ".env"} {
 		if err := config.LoadEnvFile(f); err != nil {
 			fmt.Fprintln(os.Stderr, "warning:", err)
 		}
@@ -65,17 +68,18 @@ func run() int {
 	ctx, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
 
-	db, err := store.NewDynamo(ctx, cfg.AWSRegion, cfg.TableName)
+	db, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
-		log.Error("setting up DynamoDB", "err", err)
+		log.Error("setting up the database", "err", err)
 		return 1
 	}
+	defer db.Close()
 	// A database outage shouldn't keep the bot offline: warn and carry on.
 	pingCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	if err := db.Ping(pingCtx); err != nil {
-		log.Warn("DynamoDB table not reachable yet; continuing", "table", cfg.TableName, "err", err)
+		log.Warn("database not reachable yet; continuing", "err", err)
 	} else {
-		log.Info("connected to DynamoDB", "table", cfg.TableName)
+		log.Info("connected to the database")
 	}
 	cancel()
 
@@ -185,6 +189,60 @@ func run() int {
 		return 1
 	}
 	return 0
+}
+
+// runImport copies the account links from a DynamoDB scan of the table
+// earlier versions used into the database at DATABASE_URL.
+func runImport(args []string) int {
+	if len(args) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: discord-bot import-dynamo <scan.json, or - for stdin>")
+		return 2
+	}
+	loadEnv()
+	databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if databaseURL == "" {
+		fmt.Fprintln(os.Stderr, "DATABASE_URL is required")
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := importDynamo(ctx, databaseURL, args[0], os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "import failed:", err)
+		return 1
+	}
+	return 0
+}
+
+// importDynamo reads the scan from path, or from stdin when path is "-", and
+// adds every link whose Discord account has none yet. Running it again is safe.
+func importDynamo(ctx context.Context, databaseURL, path string, stdin io.Reader, out io.Writer) error {
+	in := stdin
+	if path != "-" {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }() // read-only, so a close error loses nothing
+		in = f
+	}
+	users, skipped, err := store.ParseDynamoScan(in)
+	if err != nil {
+		return err
+	}
+	db, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	added, err := db.Import(ctx, users)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "imported %d links; kept %d existing links; skipped %d items with no name\n",
+		added, len(users)-added, skipped)
+	return err
 }
 
 // healthcheck is used by the Docker HEALTHCHECK: it exits 0 when the running
