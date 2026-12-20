@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/digest"
-	"github.com/andrewcgraves/lastfm-stats-discord/internal/lastfm"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
 	"github.com/bwmarrin/discordgo"
 )
@@ -29,19 +29,15 @@ type DigestBuilder interface {
 	Build(ctx context.Context) (*digest.Digest, error)
 }
 
-// UserLookup validates Last.fm usernames.
-type UserLookup interface {
-	UserInfo(ctx context.Context, user string) (*lastfm.UserInfo, error)
-}
-
 // Options configures a Bot.
 type Options struct {
 	Token     string
 	ChannelID string
 	Digest    DigestBuilder
 	Store     store.Store
-	LastFM    UserLookup
-	Log       *slog.Logger
+	// Sources are the configured listening services. Each gets a link command.
+	Sources listens.Sources
+	Log     *slog.Logger
 }
 
 // Bot is a running Discord bot.
@@ -50,8 +46,9 @@ type Bot struct {
 	log       *slog.Logger
 	digest    DigestBuilder
 	store     store.Store
-	lastfm    UserLookup
+	sources   listens.Sources
 	channelID string
+	commands  []*discordgo.ApplicationCommand
 	handlers  map[string]commandHandler
 
 	// ctx is cancelled on shutdown; interaction handlers derive from it.
@@ -94,17 +91,13 @@ func New(opts Options) (*Bot, error) {
 		log:        opts.Log,
 		digest:     opts.Digest,
 		store:      opts.Store,
-		lastfm:     opts.LastFM,
+		sources:    opts.Sources,
 		channelID:  opts.ChannelID,
 		ctx:        ctx,
 		cancel:     cancel,
 		registered: map[string]bool{},
 	}
-	b.handlers = map[string]commandHandler{
-		"ping":           b.handlePing,
-		"link-lastfm":    b.handleLinkLastFM,
-		"manual-trigger": b.handleManualTrigger,
-	}
+	b.commands, b.handlers = b.commandSet()
 
 	s.AddHandler(b.onReady)
 	s.AddHandler(b.onResumed)
@@ -245,8 +238,8 @@ func (b *Bot) onGuildCreate(s *discordgo.Session, g *discordgo.GuildCreate) {
 	b.safeGo("register commands", func() { b.registerCommands(s, g.ID, g.Name) })
 }
 
-// registerCommands makes the guild's commands exactly match Commands in one
-// idempotent API call.
+// registerCommands makes the guild's commands exactly match b.commands in one
+// idempotent API call, so commands for unconfigured services disappear.
 func (b *Bot) registerCommands(s *discordgo.Session, guildID, guildName string) {
 	b.regMu.Lock()
 	defer b.regMu.Unlock()
@@ -255,7 +248,7 @@ func (b *Bot) registerCommands(s *discordgo.Session, guildID, guildName string) 
 	}
 	appID := s.State.User.ID
 	err := retry(b.ctx, b.log, "registering commands", func() (bool, error) {
-		_, err := s.ApplicationCommandBulkOverwrite(appID, guildID, Commands, discordgo.WithContext(b.ctx))
+		_, err := s.ApplicationCommandBulkOverwrite(appID, guildID, b.commands, discordgo.WithContext(b.ctx))
 		return true, err
 	}, maxAttempts(5))
 	if err != nil {
@@ -263,7 +256,7 @@ func (b *Bot) registerCommands(s *discordgo.Session, guildID, guildName string) 
 		return
 	}
 	b.registered[guildID] = true
-	b.log.Info("registered slash commands", "guild", guildName, "count", len(Commands))
+	b.log.Info("registered slash commands", "guild", guildName, "count", len(b.commands))
 }
 
 func (b *Bot) onInteraction(s *discordgo.Session, i *discordgo.InteractionCreate) {

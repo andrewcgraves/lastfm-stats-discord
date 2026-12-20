@@ -1,0 +1,49 @@
+# Local test stack: the bot built from this checkout, against DynamoDB Local
+# instead of AWS. Put your test bot's settings in .env (see .env.example), then:
+#
+#   docker compose -f compose.local.yaml up --build
+#
+# Account links persist in the dynamodb-data volume across restarts. Remove it
+# with `docker compose -f compose.local.yaml down -v`.
+services:
+  dynamodb:
+    image: amazon/dynamodb-local:latest
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/data"]
+    user: root # the image's default user cannot write to a fresh named volume
+    volumes:
+      - dynamodb-data:/data
+
+  # Creates the links table once DynamoDB Local answers. Safe to rerun.
+  dynamodb-init:
+    image: amazon/aws-cli:latest
+    depends_on: [dynamodb]
+    environment: &local-aws
+      AWS_REGION: us-west-2
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+      AWS_ENDPOINT_URL_DYNAMODB: http://dynamodb:8000
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        for i in $$(seq 1 30); do aws dynamodb list-tables >/dev/null 2>&1 && break; sleep 1; done
+        aws dynamodb describe-table --table-name links >/dev/null 2>&1 && exit 0
+        aws dynamodb create-table --table-name links \
+          --attribute-definitions AttributeName=discordID,AttributeType=N \
+          --key-schema AttributeName=discordID,KeyType=HASH \
+          --billing-mode PAY_PER_REQUEST >/dev/null
+
+  bot:
+    build: .
+    env_file: .env
+    # These win over .env, so the local stack can never touch the real table.
+    environment:
+      <<: *local-aws
+      TABLE_NAME: links
+    depends_on:
+      dynamodb-init:
+        condition: service_completed_successfully
+    ports:
+      - "8080:8080"
+
+volumes:
+  dynamodb-data:

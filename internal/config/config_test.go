@@ -9,7 +9,7 @@ import (
 )
 
 var allKeys = []string{
-	"DISCORD_TOKEN", "CHANNEL_ID", "LASTFM_API_KEY", "TABLE_NAME", "SPOTIFY_ID", "SPOTIFY_SECRET",
+	"DISCORD_TOKEN", "CHANNEL_ID", "LASTFM_API_KEY", "LISTENBRAINZ_TOKEN", "TABLE_NAME", "SPOTIFY_ID", "SPOTIFY_SECRET",
 	"AWS_REGION", "DIGEST_SCHEDULE", "DIGEST_TIMEZONE", "DIGEST_ACTIVITY_GRAPH", "HEALTH_PORT", "PORT",
 	"WATCHDOG_RECONNECT_AFTER", "WATCHDOG_EXIT_AFTER", "LOG_LEVEL",
 }
@@ -27,10 +27,9 @@ func setEnv(t *testing.T, vals map[string]string) {
 
 func required() map[string]string {
 	return map[string]string{
-		"DISCORD_TOKEN":  "tok",
-		"CHANNEL_ID":     "123",
-		"LASTFM_API_KEY": "key",
-		"TABLE_NAME":     "table",
+		"DISCORD_TOKEN": "tok",
+		"CHANNEL_ID":    "123",
+		"TABLE_NAME":    "table",
 	}
 }
 
@@ -49,6 +48,23 @@ func TestDefaults(t *testing.T) {
 	if c.WatchdogReconnectAfter != 5*time.Minute || c.WatchdogExitAfter != 30*time.Minute {
 		t.Errorf("unexpected watchdog defaults: %v / %v", c.WatchdogReconnectAfter, c.WatchdogExitAfter)
 	}
+	if c.LastFMAPIKey != "" || c.ListenBrainzToken != "" {
+		t.Errorf("service credentials should be optional and empty by default: %+v", c)
+	}
+}
+
+func TestServiceCredentials(t *testing.T) {
+	vals := required()
+	vals["LASTFM_API_KEY"] = " lfm-key "
+	vals["LISTENBRAINZ_TOKEN"] = "lb-token"
+	setEnv(t, vals)
+	c, err := FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.LastFMAPIKey != "lfm-key" || c.ListenBrainzToken != "lb-token" {
+		t.Errorf("LastFMAPIKey = %q, ListenBrainzToken = %q", c.LastFMAPIKey, c.ListenBrainzToken)
+	}
 }
 
 func TestReportsEveryMissingVariable(t *testing.T) {
@@ -57,10 +73,13 @@ func TestReportsEveryMissingVariable(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	for _, k := range []string{"DISCORD_TOKEN", "CHANNEL_ID", "LASTFM_API_KEY", "TABLE_NAME"} {
+	for _, k := range []string{"DISCORD_TOKEN", "CHANNEL_ID", "TABLE_NAME"} {
 		if !strings.Contains(err.Error(), k) {
 			t.Errorf("error should mention %s: %v", k, err)
 		}
+	}
+	if strings.Contains(err.Error(), "LASTFM_API_KEY") {
+		t.Errorf("LASTFM_API_KEY is optional: %v", err)
 	}
 }
 
