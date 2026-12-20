@@ -1,0 +1,11 @@
+# Overrides for verification runs. Used only by verify.sh, on top of compose.local.yaml.
+services:
+  bot:
+    build:
+      args:
+        VERSION: ${VERIFY_VERSION:-dev}
+    ports: !override
+      - "127.0.0.1:${VERIFY_PORT:-18080}:8080"
+    environment:
+      DIGEST_SCHEDULE: ${VERIFY_DIGEST_SCHEDULE:-30 12 * * 6}
+      LOG_LEVEL: debug

@@ -2,6 +2,8 @@
 
 Run `make check` before you push. It runs gofmt, `go vet`, golangci-lint, deadcode, and the tests with the race detector. CI runs the same target, so a green local run means a green CI run.
 
+To prove the running bot and not only the code, use the `verify-lastfm-bot` skill in `.claude/skills/verify-lastfm-bot`. Its `verify.sh config-check` needs no Discord. Its other commands need a test bot in `.env`.
+
 ## Rules a tool enforces
 
 Do not restate these rules in prose. Read the failure message and fix what it names.
