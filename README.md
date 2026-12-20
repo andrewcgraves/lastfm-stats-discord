@@ -94,6 +94,21 @@ go test -race ./...
 go run .            # reads .env in the working directory too
 ```
 
+### Testing in your own server with Docker
+
+`compose.local.yaml` runs the bot built from your checkout against
+DynamoDB Local, so you need no AWS account and never touch the real table.
+
+1. Create a separate test bot in the
+   [Discord developer portal](https://discord.com/developers/applications) and
+   invite it to your server with the `bot` and `applications.commands` scopes.
+   Don't reuse the production token: both bots would answer every command.
+2. `cp .env.example .env` and fill in `DISCORD_TOKEN` and `CHANNEL_ID`.
+3. `docker compose -f compose.local.yaml up --build`
+
+Account links persist between runs. `docker compose -f compose.local.yaml down -v`
+wipes them.
+
 Code layout:
 
 - `main.go`: wiring, scheduler, graceful shutdown
