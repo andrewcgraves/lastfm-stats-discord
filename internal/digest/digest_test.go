@@ -303,7 +303,7 @@ func TestNoUsers(t *testing.T) {
 
 func TestUserListFailureIsAnError(t *testing.T) {
 	b := newBuilder(lastfmOnly(&fakeSource{}), nil)
-	b.Users = fakeUsers{err: errors.New("dynamo down")}
+	b.Users = fakeUsers{err: errors.New("database down")}
 	if _, err := b.Build(context.Background()); err == nil {
 		t.Fatal("expected an error")
 	}

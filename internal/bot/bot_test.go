@@ -305,7 +305,7 @@ func TestLinkFailures(t *testing.T) {
 		}{
 			"unknown user":  {lookupErr: errors.Join(listens.ErrUserNotFound, errors.New("404")), want: "couldn't find a " + lc.label + " user called `alice`"},
 			"service down":  {lookupErr: errors.New("timeout"), want: lc.label + " isn't responding"},
-			"database down": {storeErr: errors.New("dynamo"), want: "unexpected error"},
+			"database down": {storeErr: errors.New("database down"), want: "unexpected error"},
 		}
 		for name, tc := range tests {
 			t.Run(lc.command+"/"+name, func(t *testing.T) {
@@ -357,7 +357,7 @@ func TestManualTriggerSplitsLargeDigests(t *testing.T) {
 
 func TestManualTriggerBuildFailure(t *testing.T) {
 	h := newHarness(t)
-	h.digest.fn = func(int) (*digest.Digest, error) { return nil, errors.New("dynamo down") }
+	h.digest.fn = func(int) (*digest.Digest, error) { return nil, errors.New("database down") }
 	h.bot.onInteraction(h.bot.s, command("manual-trigger"))
 	reqs := h.discord.all()
 	if len(reqs) != 2 || !strings.Contains(content(t, reqs[1]), "couldn't build the digest") {

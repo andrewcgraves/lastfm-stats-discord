@@ -15,9 +15,6 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
-// DefaultEnvFile is where the original deployment mounted its .env file.
-const DefaultEnvFile = "/.aws/config/.env"
-
 // Config holds every setting the bot needs.
 type Config struct {
 	DiscordToken string
@@ -33,8 +30,8 @@ type Config struct {
 	SpotifyID     string
 	SpotifySecret string
 
-	AWSRegion string
-	TableName string
+	// DatabaseURL is the Postgres connection string holding the account links.
+	DatabaseURL string
 
 	// DigestSchedule is a standard 5-field cron expression evaluated in
 	// DigestLocation.
@@ -88,10 +85,9 @@ func FromEnv() (*Config, error) {
 	c := &Config{
 		DiscordToken:   strings.TrimPrefix(req("DISCORD_TOKEN"), "Bot "),
 		ChannelID:      req("CHANNEL_ID"),
-		TableName:      req("TABLE_NAME"),
+		DatabaseURL:    req("DATABASE_URL"),
 		SpotifyID:      strings.TrimSpace(os.Getenv("SPOTIFY_ID")),
 		SpotifySecret:  strings.TrimSpace(os.Getenv("SPOTIFY_SECRET")),
-		AWSRegion:      envOr("AWS_REGION", "us-west-2"),
 		DigestSchedule: envOr("DIGEST_SCHEDULE", "30 12 * * 6"), // Saturdays 12:30
 
 		LastFMAPIKey:      strings.TrimSpace(os.Getenv("LASTFM_API_KEY")),

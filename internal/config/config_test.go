@@ -9,8 +9,8 @@ import (
 )
 
 var allKeys = []string{
-	"DISCORD_TOKEN", "CHANNEL_ID", "LASTFM_API_KEY", "LISTENBRAINZ_TOKEN", "TABLE_NAME", "SPOTIFY_ID", "SPOTIFY_SECRET",
-	"AWS_REGION", "DIGEST_SCHEDULE", "DIGEST_TIMEZONE", "DIGEST_ACTIVITY_GRAPH", "HEALTH_PORT", "PORT",
+	"DISCORD_TOKEN", "CHANNEL_ID", "LASTFM_API_KEY", "LISTENBRAINZ_TOKEN", "DATABASE_URL", "SPOTIFY_ID", "SPOTIFY_SECRET",
+	"DIGEST_SCHEDULE", "DIGEST_TIMEZONE", "DIGEST_ACTIVITY_GRAPH", "HEALTH_PORT", "PORT",
 	"WATCHDOG_RECONNECT_AFTER", "WATCHDOG_EXIT_AFTER", "LOG_LEVEL",
 }
 
@@ -29,7 +29,7 @@ func required() map[string]string {
 	return map[string]string{
 		"DISCORD_TOKEN": "tok",
 		"CHANNEL_ID":    "123",
-		"TABLE_NAME":    "table",
+		"DATABASE_URL":  "postgres://localhost/links",
 	}
 }
 
@@ -42,7 +42,7 @@ func TestDefaults(t *testing.T) {
 	if c.DigestSchedule != "30 12 * * 6" || c.DigestLocation != time.UTC {
 		t.Errorf("schedule = %q in %v, want Saturdays 12:30 UTC (the original schedule)", c.DigestSchedule, c.DigestLocation)
 	}
-	if c.AWSRegion != "us-west-2" || c.HealthAddr != ":8080" || c.ActivityGraph {
+	if c.DatabaseURL != "postgres://localhost/links" || c.HealthAddr != ":8080" || c.ActivityGraph {
 		t.Errorf("unexpected defaults: %+v", c)
 	}
 	if c.WatchdogReconnectAfter != 5*time.Minute || c.WatchdogExitAfter != 30*time.Minute {
@@ -73,7 +73,7 @@ func TestReportsEveryMissingVariable(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	for _, k := range []string{"DISCORD_TOKEN", "CHANNEL_ID", "TABLE_NAME"} {
+	for _, k := range []string{"DISCORD_TOKEN", "CHANNEL_ID", "DATABASE_URL"} {
 		if !strings.Contains(err.Error(), k) {
 			t.Errorf("error should mention %s: %v", k, err)
 		}
