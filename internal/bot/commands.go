@@ -64,8 +64,11 @@ func (b *Bot) commandSet() ([]*discordgo.ApplicationCommand, map[string]commandH
 const interactionBudget = 13 * time.Minute
 
 func (b *Bot) handlePing(s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger) {
-	content := fmt.Sprintf("Pong... (gateway latency %s)", s.HeartbeatLatency().Round(time.Millisecond))
-	b.respond(s, i, log, &discordgo.InteractionResponseData{Content: content})
+	// discordgo's HeartbeatLatency reads a field it guards with a private
+	// lock, which races with its heartbeat goroutine. Time the reply instead.
+	start := time.Now()
+	b.respond(s, i, log, &discordgo.InteractionResponseData{Content: "Pong..."})
+	b.editResponse(s, i, log, fmt.Sprintf("Pong... (round trip %s)", time.Since(start).Round(time.Millisecond)))
 }
 
 // linkHandler links the caller's Discord account to an account on service,

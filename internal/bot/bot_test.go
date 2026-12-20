@@ -244,7 +244,7 @@ func TestPing(t *testing.T) {
 	h.bot.onInteraction(h.bot.s, command("ping"))
 
 	reqs := h.discord.all()
-	if len(reqs) != 1 || reqs[0].Path != callbackPath {
+	if len(reqs) != 2 || reqs[0].Path != callbackPath {
 		t.Fatalf("requests = %+v", reqs)
 	}
 	if responseType(t, reqs[0]) != int(discordgo.InteractionResponseChannelMessageWithSource) {
@@ -252,6 +252,9 @@ func TestPing(t *testing.T) {
 	}
 	if !strings.HasPrefix(content(t, reqs[0]), "Pong") {
 		t.Errorf("content = %q", content(t, reqs[0]))
+	}
+	if reqs[1].Method != http.MethodPatch || reqs[1].Path != originalPath || !strings.Contains(content(t, reqs[1]), "round trip") {
+		t.Errorf("ping should edit in the round trip time, got %s %s %q", reqs[1].Method, reqs[1].Path, content(t, reqs[1]))
 	}
 }
 
