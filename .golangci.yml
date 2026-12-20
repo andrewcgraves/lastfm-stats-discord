@@ -1,0 +1,73 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - depguard
+    - errorlint
+    - unconvert
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+  settings:
+    errcheck:
+      exclude-functions:
+        - (io.Closer).Close
+    depguard:
+      rules:
+        domain:
+          files:
+            - "**/internal/listens/**"
+          deny:
+            - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal
+              desc: listens is the shared domain and imports no other package of this module. Move the dependency to the caller.
+            - pkg: github.com/bwmarrin/discordgo
+              desc: listens knows nothing about Discord. Put Discord types in internal/bot or internal/digest.
+            - pkg: github.com/aws/aws-sdk-go-v2
+              desc: listens knows nothing about storage. Put AWS calls in internal/store.
+        adapters:
+          files:
+            - "**/internal/lastfm/**"
+            - "**/internal/listenbrainz/**"
+            - "**/internal/store/**"
+            - "**/internal/artwork/**"
+            - "**/internal/config/**"
+          deny:
+            - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal/bot
+              desc: adapters sit below the bot. Have internal/bot call the adapter instead.
+            - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal/digest
+              desc: adapters sit below the digest. Have internal/digest call the adapter instead.
+            - pkg: github.com/bwmarrin/discordgo
+              desc: only internal/bot and internal/digest talk to Discord. Return plain values and let them build the message.
+        digest:
+          files:
+            - "**/internal/digest/**"
+          deny:
+            - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal/bot
+              desc: internal/bot calls internal/digest, never the reverse.
+            - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal/lastfm
+              desc: read listens through listens.Source so the digest works for every service.
+            - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal/listenbrainz
+              desc: read listens through listens.Source so the digest works for every service.
+            - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal/config
+              desc: main.go reads config and passes values in. Take the value as a Builder field.
+        bot:
+          files:
+            - "**/internal/bot/**"
+          deny:
+            - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal/lastfm
+              desc: read listens through listens.Source so commands work for every service.
+            - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal/listenbrainz
+              desc: read listens through listens.Source so commands work for every service.
+            - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal/config
+              desc: main.go reads config and passes values in. Take the value as a bot option.
+        storage:
+          files:
+            - "!**/internal/store/**"
+            - "!**/main.go"
+          deny:
+            - pkg: github.com/aws/aws-sdk-go-v2
+              desc: only internal/store talks to AWS. Add a method to the store and call that.
