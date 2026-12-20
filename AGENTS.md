@@ -2,6 +2,8 @@
 
 Run `make check` before you push. It runs gofmt, `go vet`, golangci-lint, deadcode, and the tests with the race detector. CI runs the same target, so a green local run means a green CI run.
 
+Write the PR body from `.github/pull_request_template.md`. `gh pr create --body` does not load the template, so copy its sections yourself.
+
 ## Rules a tool enforces
 
 Do not restate these rules in prose. Read the failure message and fix what it names.
