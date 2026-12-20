@@ -90,9 +90,14 @@ attached to the Discord message directly, so Backblaze isn't needed.
 ## Development
 
 ```sh
-go test -race ./...
+make check          # gofmt, vet, lint, dead code, and tests. CI runs the same target
+make golden         # rewrite the digest golden files after an intended output change
+make fuzz           # run every fuzz target for 10s each (FUZZTIME=1m for longer)
 go run .            # reads .env in the working directory too
 ```
+
+Tool versions are pinned in the `Makefile`. `.golangci.yml` holds the lint rules,
+including which package may import which. `AGENTS.md` lists what each check enforces.
 
 ### Testing in your own server with Docker
 
