@@ -224,7 +224,7 @@ func importDynamo(ctx context.Context, databaseURL, path string, stdin io.Reader
 		if err != nil {
 			return err
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }() // read-only, so a close error loses nothing
 		in = f
 	}
 	users, skipped, err := store.ParseDynamoScan(in)
@@ -240,9 +240,9 @@ func importDynamo(ctx context.Context, databaseURL, path string, stdin io.Reader
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "imported %d links; kept %d existing links; skipped %d items with no name\n",
+	_, err = fmt.Fprintf(out, "imported %d links; kept %d existing links; skipped %d items with no name\n",
 		added, len(users)-added, skipped)
-	return nil
+	return err
 }
 
 // healthcheck is used by the Docker HEALTHCHECK: it exits 0 when the running
