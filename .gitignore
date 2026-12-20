@@ -6,4 +6,3 @@ credentials
 *.png
 /discord-bot
 /lastfm-stats-discord
-/.verify/
