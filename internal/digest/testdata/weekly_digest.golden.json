@@ -1,0 +1,36 @@
+[
+  {
+    "embeds": [
+      {
+        "url": "https://www.last.fm/user/alice",
+        "title": "alice's plays: 14",
+        "description": "**<@111>'s top listens.**\n1. Song\\_One by *Artist A* (4)\n2. \\*Two\\* by *Artist B* (3)\n3. Three \\[live\\] by *Artist A* (2)\n4. Four by *Artist C* (2)\n5. Five by *Artist D* (1)\n\n**Top Artists.**\n1. Artist A (6)\n2. Artist B (3)\n3. Artist C (2)\n4. Artist D (1)\n5. Artist E (1)",
+        "color": 13963271,
+        "thumbnail": {
+          "url": "https://img/a.jpg"
+        }
+      },
+      {
+        "url": "https://www.last.fm/user/broken",
+        "title": "broken",
+        "description": "Couldn't load <@222>'s stats from Last.fm this time. :warning:",
+        "color": 8421504
+      },
+      {
+        "url": "https://listenbrainz.org/user/Carol/",
+        "title": "Carol's plays: 3",
+        "description": "**<@333>'s top listens.**\n1. Solo by *Artist Z* (2)\n2. Other by *Artist A* (1)\n\n**Top Artists.**\n1. Artist Z (2)\n2. Artist A (1)",
+        "color": 15430715
+      },
+      {
+        "url": "https://www.last.fm/user/quiet",
+        "title": "quiet's plays: 0",
+        "description": "**<@444> listened to nothing this week...**",
+        "color": 13963271
+      }
+    ],
+    "tts": false,
+    "components": null,
+    "sticker_ids": null
+  }
+]

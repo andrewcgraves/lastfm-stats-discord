@@ -1,0 +1,14 @@
+[
+  {
+    "embeds": [
+      {
+        "title": "Weekly digest",
+        "description": "Nobody has linked an account yet. Use `/link-lastfm` or `/link-listenbrainz` to join in.",
+        "color": 13963271
+      }
+    ],
+    "tts": false,
+    "components": null,
+    "sticker_ids": null
+  }
+]
