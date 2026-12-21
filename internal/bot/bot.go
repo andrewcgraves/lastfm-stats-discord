@@ -37,6 +37,8 @@ type Options struct {
 	Store     store.Store
 	// Sources are the configured listening services. Each gets a link command.
 	Sources listens.Sources
+	// Version is shown at the end of the bot's About Me. Empty leaves it alone.
+	Version string
 	Log     *slog.Logger
 }
 
@@ -48,6 +50,7 @@ type Bot struct {
 	store     store.Store
 	sources   listens.Sources
 	channelID string
+	version   string
 	commands  []*discordgo.ApplicationCommand
 	handlers  map[string]commandHandler
 
@@ -58,6 +61,7 @@ type Bot struct {
 	regMu         sync.Mutex
 	registered    map[string]bool
 	clearedGlobal atomic.Bool
+	shownVersion  atomic.Bool
 
 	// digestMu ensures only one digest is generated at a time.
 	digestMu sync.Mutex
@@ -93,6 +97,7 @@ func New(opts Options) (*Bot, error) {
 		store:      opts.Store,
 		sources:    opts.Sources,
 		channelID:  opts.ChannelID,
+		version:    opts.Version,
 		ctx:        ctx,
 		cancel:     cancel,
 		registered: map[string]bool{},
@@ -214,6 +219,14 @@ func (b *Bot) onReady(s *discordgo.Session, r *discordgo.Ready) {
 			if _, err := s.ApplicationCommandBulkOverwrite(r.User.ID, "", []*discordgo.ApplicationCommand{}, discordgo.WithContext(b.ctx)); err != nil {
 				b.clearedGlobal.Store(false)
 				b.log.Warn("clearing global commands", "err", err)
+			}
+		})
+	}
+	if b.version != "" && b.shownVersion.CompareAndSwap(false, true) {
+		b.safeGo("show version", func() {
+			if err := b.showVersion(); err != nil {
+				b.shownVersion.Store(false)
+				b.log.Warn("showing the version in the bot's About Me", "err", err)
 			}
 		})
 	}

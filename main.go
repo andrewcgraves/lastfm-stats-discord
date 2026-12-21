@@ -115,6 +115,7 @@ func run() int {
 		Digest:    builder,
 		Store:     db,
 		Sources:   sources,
+		Version:   version,
 		Log:       log.With("component", "discord"),
 	})
 	if err != nil {
