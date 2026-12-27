@@ -224,6 +224,26 @@ func TestRateLimitWaitIsBounded(t *testing.T) {
 	}
 }
 
+func TestUnusableResetHeaderFallsBackToBackoff(t *testing.T) {
+	for _, header := range []string{"", "0", "-3", "soon"} {
+		var calls atomic.Int32
+		c, slept := newTestClient(t, "", func(w http.ResponseWriter, _ *http.Request) {
+			if calls.Add(1) == 1 {
+				w.Header().Set("X-RateLimit-Reset-In", header)
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			fmt.Fprint(w, `{"payload":{"count":1}}`)
+		})
+		if _, err := c.Lookup(context.Background(), "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if len(*slept) != 1 || (*slept)[0] != 2*time.Second {
+			t.Errorf("header %q: waited %v, want [2s]", header, *slept)
+		}
+	}
+}
+
 func TestRetriesTransientFailures(t *testing.T) {
 	failures := []func(w http.ResponseWriter){
 		func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) },
@@ -377,23 +397,26 @@ func TestErrorsCarryTheAPIsMessage(t *testing.T) {
 	}
 }
 
-func TestRequestTimeout(t *testing.T) {
-	block := make(chan struct{})
-	c, _ := newTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-block:
-		case <-r.Context().Done():
+// hang is a server that accepts a request and never answers it.
+type hang struct{}
+
+func (hang) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+func TestHungServerIsCutOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := New("test-key")
+		c.http.Transport = hang{}
+		start := time.Now()
+		if _, err := c.Lookup(t.Context(), "alice"); err == nil {
+			t.Fatal("expected a timeout error")
+		}
+		if took := time.Since(start); took != 4*20*time.Second+14*time.Second {
+			t.Fatalf("took %s, want four 20s timeouts and waits of 2s, 4s and 8s", took)
 		}
 	})
-	defer close(block)
-	c.http.Timeout = 50 * time.Millisecond
-	start := time.Now()
-	if _, err := c.Lookup(context.Background(), "alice"); err == nil {
-		t.Fatal("expected a timeout error")
-	}
-	if time.Since(start) > 5*time.Second {
-		t.Fatal("hung request was not cut off")
-	}
 }
 
 func TestEscapesUserNameInPath(t *testing.T) {

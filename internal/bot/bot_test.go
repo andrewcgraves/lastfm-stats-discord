@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -363,6 +364,28 @@ func TestManualTriggerSplitsLargeDigests(t *testing.T) {
 	}
 }
 
+// A digest with a hole in it reads as complete, so stop at the first failure.
+func TestManualTriggerStopsAtAFailedFollowUp(t *testing.T) {
+	h := newHarness(t)
+	h.digest.fn = func(int) (*digest.Digest, error) { return digestWith(25), nil }
+	h.discord.respond = func(r recorded) (int, string) {
+		if r.Method == http.MethodPost && r.Path == followupPath {
+			return http.StatusForbidden, `{"message":"no"}`
+		}
+		return http.StatusOK, `{"id":"1"}`
+	}
+	h.bot.onInteraction(h.bot.s, command("manual-trigger"))
+	followUps := 0
+	for _, r := range h.discord.all() {
+		if r.Path == followupPath {
+			followUps++
+		}
+	}
+	if followUps != 1 {
+		t.Fatalf("sent %d follow-ups, want it to stop after the one that failed", followUps)
+	}
+}
+
 func TestManualTriggerBuildFailure(t *testing.T) {
 	h := newHarness(t)
 	h.digest.fn = func(int) (*digest.Digest, error) { return nil, errors.New("database down") }
@@ -482,17 +505,67 @@ func TestPostDigestRetriesServerErrors(t *testing.T) {
 	})
 }
 
-func TestPostDigestDoesNotRetryClientErrors(t *testing.T) {
-	h := newHarness(t)
-	h.discord.respond = func(recorded) (int, string) {
-		return http.StatusForbidden, `{"message":"Missing Permissions","code":50013}`
+// Discord refusing a message is final. Discord being unwell is not.
+func TestPostDigestRetriesOnlyWhatCanSucceed(t *testing.T) {
+	for status, attempts := range map[int]int{400: 1, 403: 1, 404: 1, 499: 1, 500: 5, 503: 5} {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHarness(t)
+			h.discord.respond = func(recorded) (int, string) { return status, `{"message":"no"}` }
+			start := time.Now()
+			if err := h.bot.PostDigest(t.Context(), "chan-1", digestWith(1)); err == nil {
+				t.Fatal("expected an error")
+			}
+			if n := len(h.discord.all()); n != attempts {
+				t.Errorf("status %d: got %d requests, want %d", status, n, attempts)
+			}
+			// 5s, 10s, 20s and 40s, each jittered by up to 20%.
+			if took := time.Since(start); attempts > 1 && (took < 60*time.Second || took > 90*time.Second) {
+				t.Errorf("status %d: gave up after %s, want about 75s", status, took)
+			}
+		})
 	}
-	if err := h.bot.PostDigest(context.Background(), "chan-1", digestWith(1)); err == nil {
-		t.Fatal("expected an error")
-	}
-	if n := len(h.discord.all()); n != 1 {
-		t.Fatalf("got %d requests, want 1", n)
-	}
+}
+
+// Global commands and the version are settled once, on the first READY that
+// gets through to Discord.
+func TestReadySetsUpOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		h.bot.version = "v9"
+		failing := true
+		h.discord.respond = func(r recorded) (int, string) {
+			if failing {
+				return http.StatusInternalServerError, `{}`
+			}
+			if r.Method == http.MethodPut {
+				return http.StatusOK, `[]`
+			}
+			return http.StatusOK, `{"description":"Hi"}`
+		}
+		ready := func() string {
+			before := len(h.discord.all())
+			h.bot.onReady(h.bot.s, &discordgo.Ready{User: &discordgo.User{ID: "app-1"}})
+			synctest.Wait()
+			var got []string
+			for _, r := range h.discord.all()[before:] {
+				got = append(got, r.Method+" "+r.Path)
+			}
+			slices.Sort(got)
+			return strings.Join(got, ", ")
+		}
+		h.bot.s.MaxRestRetries = 0
+
+		if got, want := ready(), "GET /applications/@me, PUT /applications/app-1/commands"; got != want {
+			t.Errorf("first READY, Discord failing: %s, want %s", got, want)
+		}
+		failing = false
+		if got, want := ready(), "GET /applications/@me, PATCH /applications/@me, PUT /applications/app-1/commands"; got != want {
+			t.Errorf("second READY: %s, want %s", got, want)
+		}
+		if got := ready(); got != "" {
+			t.Errorf("a later READY repeated the setup: %s", got)
+		}
+	})
 }
 
 func TestScheduledDigest(t *testing.T) {
@@ -517,8 +590,13 @@ func TestScheduledDigestReportsFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		h.digest.fn = func(int) (*digest.Digest, error) { return nil, errors.New("down") }
+		start := time.Now()
 		h.bot.RunScheduledDigest(context.Background())
 
+		// 1m and 2m, each jittered by up to 20%.
+		if took := time.Since(start); took < 144*time.Second || took > 216*time.Second {
+			t.Errorf("gave up after %s, want about 3m", took)
+		}
 		if h.digest.calls != 3 {
 			t.Errorf("expected 3 build attempts, got %d", h.digest.calls)
 		}

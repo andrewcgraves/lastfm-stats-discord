@@ -42,6 +42,7 @@ func TestRepliesGolden(t *testing.T) {
 		}},
 		"link database down": {in: link, setup: func(h *harness) { h.store.err = errors.New("down") }},
 		"link blank name":    {in: command("link-lastfm", usernameOpt("lastfm-username", "  "))},
+		"link no option":     {in: command("link-lastfm")},
 		"manual trigger":     {in: command("manual-trigger")},
 		"manual trigger failed": {in: command("manual-trigger"), setup: func(h *harness) {
 			h.digest.fn = func(int) (*digest.Digest, error) { return nil, errors.New("down") }

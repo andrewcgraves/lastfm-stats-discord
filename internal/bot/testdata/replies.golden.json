@@ -59,6 +59,26 @@
       }
     }
   ],
+  "link no option": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "Please give me your Last.fm username."
+      }
+    }
+  ],
   "link not found": [
     {
       "request": "POST /interactions/int-1/itok/callback",

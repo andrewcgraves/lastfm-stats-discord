@@ -48,7 +48,7 @@ fuzz:
 # .gremlins.yaml holds the thresholds. mutate-diff plants them only in lines
 # that differ from BASE, which is quick enough for every pull request.
 mutate:
-	scripts/with-postgres.sh $(GREMLINS) unleash ./...
+	scripts/with-postgres.sh $(GREMLINS) unleash --schemata .
 
 mutate-diff:
-	scripts/with-postgres.sh $(GREMLINS) unleash --diff $(BASE) ./...
+	scripts/with-postgres.sh $(GREMLINS) unleash --schemata --diff $(BASE) .

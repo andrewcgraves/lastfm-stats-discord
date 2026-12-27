@@ -82,10 +82,11 @@ func TestImportKeepsExistingLinks(t *testing.T) {
 	exported := []User{
 		{DiscordID: 1, Account: listenstest.Account(listens.LastFM, "old")},
 		{DiscordID: 2, Account: listenstest.Account(listens.LastFM, "bob")},
+		{DiscordID: 5, Account: listenstest.Account(listens.ListenBrainz, "eve")},
 	}
 	added, err := p.Import(ctx, exported)
-	if err != nil || added != 1 {
-		t.Fatalf("Import added %d, %v; want 1 (user 1 is already linked)", added, err)
+	if err != nil || added != 2 {
+		t.Fatalf("Import added %d, %v; want 2 (user 1 is already linked)", added, err)
 	}
 	if added, err := p.Import(ctx, exported); err != nil || added != 0 {
 		t.Fatalf("a second import added %d, %v; want 0", added, err)
@@ -93,6 +94,7 @@ func TestImportKeepsExistingLinks(t *testing.T) {
 	want := []User{
 		{DiscordID: 1, Account: listenstest.Account(listens.ListenBrainz, "new")},
 		{DiscordID: 2, Account: listenstest.Account(listens.LastFM, "bob")},
+		{DiscordID: 5, Account: listenstest.Account(listens.ListenBrainz, "eve")},
 	}
 	if got := users(t, p); !slices.Equal(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
