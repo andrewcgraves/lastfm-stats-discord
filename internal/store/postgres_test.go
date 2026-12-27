@@ -74,6 +74,20 @@ func TestLinkUserReplacesPreviousLink(t *testing.T) {
 	}
 }
 
+// The table accepts a name of only spaces, but nobody can have one.
+func TestUsersSkipsAnUnusableLink(t *testing.T) {
+	url := pgtest.URL(t)
+	p := open(t, url)
+	alice := User{DiscordID: 1, Account: listenstest.Account(listens.LastFM, "alice")}
+	if err := p.LinkUser(t.Context(), alice); err != nil {
+		t.Fatal(err)
+	}
+	pgtest.Exec(t, url, "INSERT INTO links (discord_id, service, name) VALUES (2, 'lastfm', ' ')")
+	if got := users(t, p); !slices.Equal(got, []User{alice}) {
+		t.Fatalf("got %+v, want only %+v", got, alice)
+	}
+}
+
 func TestImportKeepsExistingLinks(t *testing.T) {
 	p := open(t, pgtest.URL(t))
 	ctx := context.Background()

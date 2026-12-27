@@ -31,7 +31,8 @@ func (s Service) Label() string {
 }
 
 // Account is one user's account on one service. NewAccount is the only way to
-// make one, so an Account always has a known service and a name.
+// fill one in, so an Account has a known service and a name. The zero Account
+// is not usable.
 type Account struct {
 	service Service
 	name    string

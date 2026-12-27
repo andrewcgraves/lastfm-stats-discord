@@ -145,6 +145,7 @@ Code layout:
 - `internal/artwork`: Spotify artist-image lookup
 - `internal/store`: Postgres account links, and the reader for the old DynamoDB export
 - `internal/config`: environment configuration
+- `internal/redact`: keeps the secrets in request URLs out of logs and traces
 - `internal/trace`: OpenTelemetry spans
 - `cmd/verify`, `internal/fakeworld`: run the real image against a fake Discord and fake listening services
 - `internal/golden`, `internal/listenstest`, `internal/pgtest`, `internal/tracetest`: test support

@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
+	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,5 +73,15 @@ func TestImportDynamo(t *testing.T) {
 				t.Fatalf("got %+v\nwant %+v", got, want)
 			}
 		})
+	}
+}
+
+// discordgo's errors print the URL it called, and that holds a token.
+func TestLogsLeaveOutRequestURLs(t *testing.T) {
+	var out bytes.Buffer
+	newLogger(&out, slog.LevelInfo).Error("deferring interaction response",
+		"err", &url.Error{Op: "Post", URL: "https://discord.test/interactions/1/s3cret/callback", Err: io.EOF})
+	if got := out.String(); strings.Contains(got, "s3cret") || !strings.Contains(got, `err="Post: EOF"`) {
+		t.Fatalf("log line = %s", got)
 	}
 }

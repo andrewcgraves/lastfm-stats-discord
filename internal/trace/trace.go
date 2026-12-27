@@ -7,10 +7,8 @@ package trace
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -18,6 +16,8 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/redact"
 )
 
 // Setup sends spans to the collector named by the standard OTEL_EXPORTER_OTLP_*
@@ -52,19 +52,10 @@ func Start(ctx context.Context, name string, attrs ...slog.Attr) (_ context.Cont
 	return ctx, func(err error, attrs ...slog.Attr) {
 		span.SetAttributes(convert(attrs)...)
 		if err != nil {
-			span.SetStatus(codes.Error, message(err))
+			span.SetStatus(codes.Error, redact.Error(err))
 		}
 		span.End()
 	}
-}
-
-// message is err's text without the URL of a failed request.
-func message(err error) string {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return urlErr.Op + ": " + urlErr.Err.Error()
-	}
-	return err.Error()
 }
 
 func convert(attrs []slog.Attr) []attribute.KeyValue {

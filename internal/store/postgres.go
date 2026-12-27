@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
@@ -106,22 +107,21 @@ func (p *Postgres) Users(ctx context.Context) (users []User, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading links: %w", err)
 	}
-	users, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (User, error) {
-		var (
-			id      int64
-			service listens.Service
-			name    string
-		)
-		if err := row.Scan(&id, &service, &name); err != nil {
-			return User{}, err
-		}
-		// The table's CHECK constraints rule this error out. If it happens the
-		// table is not the one this version made, so say so and stop.
+	var (
+		id      int64
+		service listens.Service
+		name    string
+	)
+	_, err = pgx.ForEachRow(rows, []any{&id, &service, &name}, func() error {
+		// Only a hand-edited table holds such a row. The other members still
+		// get their digest.
 		account, err := listens.NewAccount(service, name)
 		if err != nil {
-			return User{}, fmt.Errorf("link for %d: %w", id, err)
+			slog.WarnContext(ctx, "skipping an unusable link", "discord_id", id, "err", err)
+			return nil
 		}
-		return User{DiscordID: id, Account: account}, nil
+		users = append(users, User{DiscordID: id, Account: account})
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("reading links: %w", err)

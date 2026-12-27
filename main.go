@@ -24,6 +24,7 @@ import (
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/lastfm"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenbrainz"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/redact"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/trace"
 	"github.com/robfig/cron/v3"
@@ -52,6 +53,10 @@ func loadEnv() {
 	}
 }
 
+func newLogger(w io.Writer, level slog.Level) *slog.Logger {
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level, ReplaceAttr: redact.Attr}))
+}
+
 func run() int {
 	loadEnv()
 	cfg, err := config.FromEnv()
@@ -60,7 +65,7 @@ func run() int {
 		return 2
 	}
 
-	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	log := newLogger(os.Stdout, cfg.LogLevel)
 	slog.SetDefault(log)
 	log.Info("starting lastfm-stats-discord", "version", version)
 
@@ -70,19 +75,19 @@ func run() int {
 	defer fail(nil)
 
 	if cfg.Tracing {
-		stop, err := trace.Setup(ctx, log, version)
-		if err != nil {
-			log.Error("setting up tracing", "err", err)
-			return 1
+		// Members get their digest whether or not anyone can watch it.
+		if stop, err := trace.Setup(ctx, log, version); err != nil {
+			log.Error("tracing is off", "err", err)
+		} else {
+			log.Info("tracing enabled")
+			defer func() {
+				flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := stop(flushCtx); err != nil {
+					log.Warn("sending the last traces", "err", err)
+				}
+			}()
 		}
-		defer func() {
-			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := stop(flushCtx); err != nil {
-				log.Warn("sending the last traces", "err", err)
-			}
-		}()
-		log.Info("tracing enabled")
 	}
 
 	db, err := store.Open(ctx, cfg.DatabaseURL)

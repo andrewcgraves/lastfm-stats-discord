@@ -12,7 +12,7 @@ Do not restate these rules in prose. Read the failure message and fix what it na
 
 - Import boundaries, forbidden calls, switches and maps that must name every service, and structs that must set every field: `.golangci.yml`. Each message says what to do instead.
 - Unreachable functions: `make deadcode`.
-- A linked account is always valid: `listens.NewAccount` is the only way to make one.
+- An account with a name and a service that exists: `listens.NewAccount` checks both, and no other package can fill in an `Account`.
 - What members see: golden files in `internal/digest/testdata` and `internal/bot/testdata`. If you change it on purpose, run `make golden` and review the JSON diff.
 - Decoders, paging, escaping and message splitting: fuzz targets named `Fuzz*`. Their seeds run in `make check`. Run `make fuzz` after you change one of these.
 - Recovery from outages: `TestSimulation*` in `internal/bot` runs the watchdog and the weekly digest through random outages on a fake clock. A failure prints the seed and the command that replays it.
@@ -28,4 +28,4 @@ Ask whether a tool can check the rule. A state that must not exist goes in a typ
 - One user's failure must not stop the digest for the other users. Report the failure in that user's embed.
 - Test through the package's exported API with a fake server or a fake `listens.Source`. Do not assert on private helpers.
 - Test anything that waits inside `synctest.Test`, so it runs on a fake clock. Do not add a knob to production code to make a test faster.
-- Give a new kind of outside call a span with `trace.Start`, and never put a URL or a token in it.
+- Give a new kind of outside call a span with `trace.Start`, and never put a URL or a token in its name or attributes. `internal/redact` already removes request URLs from every logged or traced error.
