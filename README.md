@@ -22,10 +22,16 @@ The Docker image is published to Docker Hub as
 | `/link-listenbrainz listenbrainz-username:<name>` | Links your Discord account to a ListenBrainz user (the name is checked against ListenBrainz first). |
 | `/link-lastfm lastfm-username:<name>` | Links your Discord account to a Last.fm user (the name is checked against Last.fm first). Only registered when `LASTFM_API_KEY` is set. |
 | `/manual-trigger` | Posts this week's digest right now. |
+| `/channels show` | Shows which channel each kind of message is posted to. |
+| `/channels set messages:<kind> channel:<channel>` | Changes that channel, after checking that the bot can post there. |
 | `/ping` | Health check; replies with the round-trip time to Discord. |
 
 Each Discord account has one link. Linking again, on either service, replaces
 the previous link.
+
+`/channels` needs the Manage Server permission, which you can change under
+Server Settings → Integrations. It only works in the server `CHANNEL_ID`
+belongs to.
 
 ## Running
 
@@ -49,8 +55,8 @@ set in the environment win over the file.
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `DISCORD_TOKEN` | yes | | Bot token. |
-| `CHANNEL_ID` | yes | | Channel the weekly digest is posted to. |
-| `DATABASE_URL` | yes | | Postgres connection string for the account links. On Railway, set it to `${{Postgres.DATABASE_URL}}`. The bot creates its `links` table itself. |
+| `CHANNEL_ID` | yes | | Default channel for everything the bot posts, until `/channels set` picks another. The server it belongs to is the only one that can use `/channels`. |
+| `DATABASE_URL` | yes | | Postgres connection string for the account links and channel choices. On Railway, set it to `${{Postgres.DATABASE_URL}}`. The bot creates its tables itself. |
 | `LASTFM_API_KEY` | | | Last.fm API key. Needs a Last.fm Pro subscription. Without it, Last.fm is disabled and `/link-lastfm` is not offered. |
 | `LISTENBRAINZ_TOKEN` | | | ListenBrainz user token (from your ListenBrainz settings). Optional: it raises the API rate limits. |
 | `SPOTIFY_ID` / `SPOTIFY_SECRET` | | | Spotify app credentials, used for artist thumbnails. Without them, embeds have no thumbnail. |
@@ -75,7 +81,7 @@ attached to the Discord message directly, so Backblaze isn't needed.
 - **Startup:** startup does not crash-loop during a Discord outage. The
   connection is retried with backoff, and only an invalid token makes the
   bot give up. If Postgres is down, the bot starts anyway and creates its
-  table once Postgres is back.
+  tables once Postgres is back.
 - **No crashes from bad data:** every command, scheduled job and per-user
   digest section is isolated with panic recovery. One user's Last.fm or
   ListenBrainz error shows up as a note in their own embed and doesn't block
@@ -131,7 +137,7 @@ Code layout:
 - `internal/lastfm`: Last.fm API client
 - `internal/listenbrainz`: ListenBrainz API client
 - `internal/artwork`: Spotify artist-image lookup
-- `internal/store`: Postgres account links, and the reader for the old DynamoDB export
+- `internal/store`: Postgres account links and channel choices, and the reader for the old DynamoDB export
 - `internal/config`: environment configuration
 
 ## Moving from DynamoDB

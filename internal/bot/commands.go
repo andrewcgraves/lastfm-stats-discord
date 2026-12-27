@@ -57,6 +57,8 @@ func (b *Bot) commandSet() ([]*discordgo.ApplicationCommand, map[string]commandH
 		Description: "Post this week's listening digest now",
 	})
 	handlers["manual-trigger"] = b.handleManualTrigger
+	cmds = append(cmds, channelsCommand())
+	handlers["channels"] = b.handleChannels
 	return cmds, handlers
 }
 
@@ -168,7 +170,8 @@ func (b *Bot) handleManualTrigger(s *discordgo.Session, i *discordgo.Interaction
 	}
 }
 
-// RunScheduledDigest builds the digest and posts it to the configured channel.
+// RunScheduledDigest builds the digest and posts it to the channel chosen
+// with /channels, which it looks up on each run so a change needs no restart.
 // It is safe to call from the scheduler: it never panics and logs every failure.
 func (b *Bot) RunScheduledDigest(ctx context.Context) {
 	log := b.log.With("job", "weekly-digest")
@@ -195,12 +198,12 @@ func (b *Bot) RunScheduledDigest(ctx context.Context) {
 		log.Error("weekly digest failed", "err", err)
 		notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		_, _ = b.s.ChannelMessageSend(b.channelID,
+		_, _ = b.s.ChannelMessageSend(b.channelFor(notifyCtx, log, store.ListeningDigest),
 			"I couldn't build this week's digest. Try `/manual-trigger` later.",
 			discordgo.WithContext(notifyCtx))
 		return
 	}
-	if err := b.PostDigest(ctx, b.channelID, d); err != nil {
+	if err := b.PostDigest(ctx, b.channelFor(ctx, log, store.ListeningDigest), d); err != nil {
 		log.Error("posting weekly digest", "err", err)
 		return
 	}

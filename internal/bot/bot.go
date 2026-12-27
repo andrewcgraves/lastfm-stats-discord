@@ -31,7 +31,9 @@ type DigestBuilder interface {
 
 // Options configures a Bot.
 type Options struct {
-	Token     string
+	Token string
+	// ChannelID is where a feed goes until /channels moves it. The server it
+	// belongs to is the only one that may use /channels.
 	ChannelID string
 	Digest    DigestBuilder
 	Store     store.Store

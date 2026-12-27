@@ -25,10 +25,12 @@ type Feed string
 // ListeningDigest is the weekly digest of everyone's listening.
 const ListeningDigest Feed = "listening-digest"
 
-// Store reads and writes account links.
+// Store reads and writes account links and the channel of each feed.
 type Store interface {
 	LinkUser(ctx context.Context, u User) error
 	Users(ctx context.Context) ([]User, error)
+	SetChannel(ctx context.Context, feed Feed, channelID string) error
+	Channels(ctx context.Context) (map[Feed]string, error)
 }
 
 // schema is safe to run any number of times.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -68,9 +69,12 @@ func (f *fakeDiscord) all() []recorded {
 }
 
 type fakeStore struct {
-	mu     sync.Mutex
-	linked []store.User
-	err    error
+	mu       sync.Mutex
+	linked   []store.User
+	channels map[store.Feed]string
+	err      error
+	// failReads makes that many Channels calls fail before one succeeds.
+	failReads int
 }
 
 func (f *fakeStore) LinkUser(_ context.Context, u store.User) error {
@@ -84,6 +88,32 @@ func (f *fakeStore) LinkUser(_ context.Context, u store.User) error {
 }
 
 func (f *fakeStore) Users(context.Context) ([]store.User, error) { return nil, nil }
+
+func (f *fakeStore) SetChannel(_ context.Context, feed store.Feed, channelID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	if f.channels == nil {
+		f.channels = map[store.Feed]string{}
+	}
+	f.channels[feed] = channelID
+	return nil
+}
+
+func (f *fakeStore) Channels(context.Context) (map[store.Feed]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.failReads > 0 {
+		f.failReads--
+		return nil, errors.New("database down")
+	}
+	return maps.Clone(f.channels), nil
+}
 
 // fakeSource answers Lookup with canonical, or err.
 type fakeSource struct {
@@ -569,7 +599,7 @@ func TestRegisterCommandsOncePerGuild(t *testing.T) {
 	h.bot.registerCommands(h.bot.s, "guild-1", "Guild")
 	h.bot.registerCommands(h.bot.s, "guild-1", "Guild") // e.g. after a reconnect
 
-	if got := strings.Join(registeredCommands(t, h), ","); got != "ping,link-lastfm,link-listenbrainz,manual-trigger" {
+	if got := strings.Join(registeredCommands(t, h), ","); got != "ping,link-lastfm,link-listenbrainz,manual-trigger,channels" {
 		t.Fatalf("registered commands = %s", got)
 	}
 }
@@ -580,7 +610,7 @@ func TestRegisterCommandsOnlyForConfiguredServices(t *testing.T) {
 	h.bot.s.State.User = &discordgo.User{ID: "app-1"}
 	h.bot.registerCommands(h.bot.s, "guild-1", "Guild")
 
-	if got := strings.Join(registeredCommands(t, h), ","); got != "ping,link-listenbrainz,manual-trigger" {
+	if got := strings.Join(registeredCommands(t, h), ","); got != "ping,link-listenbrainz,manual-trigger,channels" {
 		t.Fatalf("registered commands = %s", got)
 	}
 }
