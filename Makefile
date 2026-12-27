@@ -5,7 +5,7 @@ GREMLINS      := go run github.com/go-gremlins/gremlins/cmd/gremlins@v0.10.2
 FUZZTIME      ?= 10s
 BASE          ?= origin/main
 
-.PHONY: check fmt tidy vet lint deadcode test golden fuzz mutate mutate-diff
+.PHONY: check fmt tidy vet lint deadcode test golden fuzz mutate mutate-diff verify
 
 # check is the one command to run before pushing. CI runs the same target. Its
 # parts do not depend on each other, so they run at the same time.
@@ -52,3 +52,8 @@ mutate:
 
 mutate-diff:
 	scripts/with-postgres.sh $(GREMLINS) unleash --schemata --diff $(BASE) .
+
+# verify runs the production image against a fake Discord and fake listening
+# services, and checks what members see. It needs no bot token.
+verify:
+	go run ./cmd/verify all

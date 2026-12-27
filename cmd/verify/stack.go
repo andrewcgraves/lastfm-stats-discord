@@ -277,7 +277,7 @@ func (s *stack) ready(ctx context.Context) error {
 		st, err := w.State(ctx)
 		if err != nil {
 			missing = err.Error()
-			return false, nil
+			return false, nil //nolint:nilerr // not up yet, so ask again
 		}
 		h, err := w.BotHealth(ctx)
 		switch {
