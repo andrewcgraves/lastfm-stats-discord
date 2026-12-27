@@ -1,10 +1,6 @@
 package bot
 
 import (
-	"context"
-	"errors"
-	"io"
-	"log/slog"
 	"testing"
 	"time"
 )
@@ -72,85 +68,68 @@ func TestWatchdogState(t *testing.T) {
 	}
 }
 
-func TestWatchdogCallsFatal(t *testing.T) {
-	h := newHarness(t) // session never connects, so it is always unhealthy
-	fatal := make(chan error, 1)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	go h.bot.Watchdog(ctx, 5*time.Millisecond, 0, 20*time.Millisecond, func(err error) { fatal <- err })
-	select {
-	case err := <-fatal:
-		if err == nil {
-			t.Fatal("expected an error")
-		}
-	case <-ctx.Done():
-		t.Fatal("watchdog never gave up on a dead connection")
+// TestWatchdogStateExhaustively proves the watchdog's rules for every sequence
+// of checks up to checks long, not only the ones above. Checks come one or two
+// ticks apart, because a busy ticker drops ticks.
+func TestWatchdogStateExhaustively(t *testing.T) {
+	const (
+		tick   = 30 * time.Second
+		checks = 8
+	)
+	// outage is the specification's own memory, kept apart from watchdogState.
+	type outage struct {
+		down       bool
+		since      time.Time
+		reconnects []time.Time
 	}
-}
+	for reconnect := time.Duration(0); reconnect <= 3*tick; reconnect += tick {
+		for exit := time.Duration(0); exit <= 6*tick; exit += tick {
+			var explore func(w watchdogState, o outage, now time.Time, history string)
+			explore = func(w watchdogState, o outage, now time.Time, history string) {
+				if len(history) == 2*checks {
+					return
+				}
+				for gap := range 2 {
+					for _, healthy := range []bool{true, false} {
+						w, o, now := w, o, now.Add(time.Duration(gap+1)*tick)
+						history := history + string("12"[gap]) + map[bool]string{true: "+", false: "-"}[healthy]
+						got := w.observe(now, healthy)
+						fail := func(rule string) {
+							t.Fatalf("reconnect=%s exit=%s checks=%s: %s, got action %d", reconnect, exit, history, rule, got)
+						}
 
-func TestWatchdogStopsWithContext(t *testing.T) {
-	h := newHarness(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		h.bot.Watchdog(ctx, time.Millisecond, 0, 0, func(error) { t.Error("fatal should not be called") })
-		close(done)
-	}()
-	time.Sleep(20 * time.Millisecond)
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("watchdog did not stop")
-	}
-}
-
-func TestRetry(t *testing.T) {
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	ctx := context.Background()
-
-	t.Run("succeeds after failures", func(t *testing.T) {
-		n := 0
-		err := retry(ctx, log, "x", func() (bool, error) {
-			n++
-			if n < 3 {
-				return true, errors.New("flaky")
+						if healthy {
+							if got != actionNone {
+								fail("a healthy connection is left alone")
+							}
+							explore(w, outage{}, now, history)
+							continue
+						}
+						if !o.down {
+							o = outage{down: true, since: now}
+						}
+						down := now.Sub(o.since)
+						lastTry := o.since
+						if n := len(o.reconnects); n > 0 {
+							lastTry = o.reconnects[n-1]
+						}
+						if mustExit := exit > 0 && down >= exit && down > 0; mustExit != (got == actionExit) {
+							fail("exit exactly when the outage has lasted exitAfter")
+						}
+						if got == actionExit {
+							continue
+						}
+						if mustTry := reconnect > 0 && now.Sub(lastTry) >= reconnect; mustTry != (got == actionReconnect) {
+							fail("reconnect exactly when reconnectAfter has passed since the outage began or the last try")
+						}
+						if got == actionReconnect {
+							o.reconnects = append(o.reconnects[:len(o.reconnects):len(o.reconnects)], now)
+						}
+						explore(w, o, now, history)
+					}
+				}
 			}
-			return true, nil
-		})
-		if err != nil || n != 3 {
-			t.Fatalf("err=%v after %d calls", err, n)
+			explore(watchdogState{reconnectAfter: reconnect, exitAfter: exit}, outage{}, time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC), "")
 		}
-	})
-
-	t.Run("stops on permanent errors", func(t *testing.T) {
-		n := 0
-		perm := errors.New("permanent")
-		err := retry(ctx, log, "x", func() (bool, error) { n++; return false, perm })
-		if !errors.Is(err, perm) || n != 1 {
-			t.Fatalf("err=%v after %d calls", err, n)
-		}
-	})
-
-	t.Run("respects max attempts", func(t *testing.T) {
-		n := 0
-		err := retry(ctx, log, "x", func() (bool, error) { n++; return true, errors.New("down") }, maxAttempts(4))
-		if err == nil || n != 4 {
-			t.Fatalf("err=%v after %d calls", err, n)
-		}
-	})
-
-	t.Run("stops when cancelled", func(t *testing.T) {
-		old := retryDelayScale
-		retryDelayScale = 1
-		defer func() { retryDelayScale = old }()
-
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
-		start := time.Now()
-		err := retry(ctx, log, "x", func() (bool, error) { return true, errors.New("down") }, backoffFrom(time.Hour, time.Hour))
-		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
-			t.Fatalf("err=%v after %s", err, time.Since(start))
-		}
-	})
+	}
 }

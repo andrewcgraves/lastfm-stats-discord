@@ -159,31 +159,28 @@ type Status struct {
 // Healthy reports whether the gateway connection is up and heartbeating.
 // It never blocks for long, even if the session is wedged.
 func (b *Bot) Healthy() Status {
-	ch := make(chan Status, 1)
-	go func() {
-		b.s.RLock()
-		ready := b.s.DataReady
-		ack := b.s.LastHeartbeatAck
-		b.s.RUnlock()
-
-		// LastHeartbeatSent is guarded by a lock discordgo keeps private, so it
-		// cannot be read safely here.
-		st := Status{Connected: ready, LastHeartbeatAck: ack}
-		switch {
-		case !ready:
-			st.Reason = "gateway not connected"
-		case time.Since(ack) > heartbeatStaleAfter:
-			st.Connected = false
-			st.Reason = fmt.Sprintf("no heartbeat ACK for %s", time.Since(ack).Round(time.Second))
+	// discordgo holds this lock for as long as it is connecting. Poll for it,
+	// because waiting on it would leave a goroutine behind on every check.
+	for deadline := time.Now().Add(10 * time.Second); !b.s.TryRLock(); time.Sleep(20 * time.Millisecond) {
+		if !time.Now().Before(deadline) {
+			return Status{Reason: "discord session is locked (stuck connecting?)"}
 		}
-		ch <- st
-	}()
-	select {
-	case st := <-ch:
-		return st
-	case <-time.After(10 * time.Second):
-		return Status{Reason: "discord session is locked (stuck connecting?)"}
 	}
+	ready := b.s.DataReady
+	ack := b.s.LastHeartbeatAck
+	b.s.RUnlock()
+
+	// LastHeartbeatSent is guarded by a lock discordgo keeps private, so it
+	// cannot be read safely here.
+	st := Status{Connected: ready, LastHeartbeatAck: ack}
+	switch {
+	case !ready:
+		st.Reason = "gateway not connected"
+	case time.Since(ack) > heartbeatStaleAfter:
+		st.Connected = false
+		st.Reason = fmt.Sprintf("no heartbeat ACK for %s", time.Since(ack).Round(time.Second))
+	}
+	return st
 }
 
 // forceReconnect tears the gateway connection down and opens a new one. It is
