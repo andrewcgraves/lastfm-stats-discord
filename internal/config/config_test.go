@@ -42,7 +42,7 @@ func TestDefaults(t *testing.T) {
 	if c.DigestSchedule != "30 12 * * 6" || c.DigestLocation != time.UTC {
 		t.Errorf("schedule = %q in %v, want Saturdays 12:30 UTC (the original schedule)", c.DigestSchedule, c.DigestLocation)
 	}
-	if c.DatabaseURL != "postgres://localhost/links" || c.HealthAddr != ":8080" || c.ActivityGraph {
+	if c.DatabaseURL != "postgres://localhost/links" || c.HealthAddr != ":8080" || !c.ActivityGraph {
 		t.Errorf("unexpected defaults: %+v", c)
 	}
 	if c.WatchdogReconnectAfter != 5*time.Minute || c.WatchdogExitAfter != 30*time.Minute {
@@ -116,7 +116,7 @@ func TestOverrides(t *testing.T) {
 	vals["DISCORD_TOKEN"] = "Bot abc"
 	vals["DIGEST_SCHEDULE"] = "0 9 * * 1"
 	vals["DIGEST_TIMEZONE"] = "America/Los_Angeles"
-	vals["DIGEST_ACTIVITY_GRAPH"] = "true"
+	vals["DIGEST_ACTIVITY_GRAPH"] = "false"
 	vals["HEALTH_PORT"] = "off"
 	vals["WATCHDOG_EXIT_AFTER"] = "0"
 	vals["SPOTIFY_ID"] = "id"
@@ -131,7 +131,7 @@ func TestOverrides(t *testing.T) {
 	if c.DiscordToken != "abc" {
 		t.Errorf("a pasted \"Bot \" prefix should be stripped, got %q", c.DiscordToken)
 	}
-	if c.DigestLocation.String() != "America/Los_Angeles" || !c.ActivityGraph || c.HealthAddr != "" || c.WatchdogExitAfter != 0 {
+	if c.DigestLocation.String() != "America/Los_Angeles" || c.ActivityGraph || c.HealthAddr != "" || c.WatchdogExitAfter != 0 {
 		t.Errorf("overrides not applied: %+v", c)
 	}
 }

@@ -65,7 +65,7 @@ type Digest struct {
 	Files  []File
 }
 
-// userListens is a user whose week of listens was fetched.
+// userListens is a user whose listens were fetched.
 type userListens struct {
 	user    store.User
 	listens []listens.Listen
@@ -98,28 +98,36 @@ func (b *Builder) Build(ctx context.Context) (*Digest, error) {
 		return d, nil
 	}
 
+	weekStart := now.Add(-window)
+	fetchFrom := weekStart
+	if b.Graph {
+		// The graph's first full day starts before the 7×24h week does.
+		if start := graphStart(now, b.location()); start.Before(fetchFrom) {
+			fetchFrom = start
+		}
+	}
+
 	var fetched []userListens
+	var failed []string
 	for _, u := range users {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		embed, ls, ok := b.userSection(ctx, u, now.Add(-window), now)
+		embed, ls, ok := b.userSection(ctx, u, fetchFrom, weekStart, now)
 		d.Embeds = append(d.Embeds, embed)
 		if ok {
 			fetched = append(fetched, userListens{u, ls})
+		} else {
+			failed = append(failed, u.Name)
 		}
 	}
 
 	if b.Graph {
-		if f, err := b.activityGraph(fetched, now); err != nil {
+		if embed, f, err := b.activityGraph(fetched, failed, now); err != nil {
 			b.Log.Warn("skipping activity graph", "err", err)
-		} else if f != nil {
+		} else if embed != nil {
 			d.Files = append(d.Files, *f)
-			d.Embeds = append(d.Embeds, &discordgo.MessageEmbed{
-				Title: "Plays per day",
-				Color: brandColor,
-				Image: &discordgo.MessageEmbedImage{URL: "attachment://" + f.Name},
-			})
+			d.Embeds = append(d.Embeds, embed)
 		}
 	}
 	return d, nil
@@ -134,9 +142,10 @@ func (b *Builder) emptyText() string {
 	return fmt.Sprintf("Nobody has linked an account yet. Use %s to join in.", strings.Join(cmds, " or "))
 }
 
-// userSection fetches u's listens in [from, to] and renders their embed. ok
-// reports whether the listens were fetched; on failure the embed says so.
-func (b *Builder) userSection(ctx context.Context, u store.User, from, to time.Time) (embed *discordgo.MessageEmbed, ls []listens.Listen, ok bool) {
+// userSection fetches u's listens in [from, to] and renders their embed from
+// the ones since weekStart. ok reports whether the listens were fetched; on
+// failure the embed says so.
+func (b *Builder) userSection(ctx context.Context, u store.User, from, weekStart, to time.Time) (embed *discordgo.MessageEmbed, ls []listens.Listen, ok bool) {
 	log := b.Log.With("service", u.Service, "user", u.Name, "discord_id", u.DiscordID)
 	ctx, cancel := context.WithTimeout(ctx, perUserTimeout)
 	defer cancel()
@@ -158,7 +167,8 @@ func (b *Builder) userSection(ctx context.Context, u store.User, from, to time.T
 		log.Error("fetching listens", "err", err)
 		return errorEmbed(u), nil, false
 	}
-	return b.userEmbed(ctx, log, u, ls), ls, true
+	week := slices.DeleteFunc(slices.Clone(ls), func(l listens.Listen) bool { return l.At.Before(weekStart) })
+	return b.userEmbed(ctx, log, u, week), ls, true
 }
 
 func (b *Builder) userEmbed(ctx context.Context, log *slog.Logger, u store.User, ls []listens.Listen) *discordgo.MessageEmbed {

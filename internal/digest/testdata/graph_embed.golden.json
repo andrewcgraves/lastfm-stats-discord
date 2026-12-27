@@ -1,0 +1,11 @@
+{
+  "title": "Plays per day",
+  "description": "🔴 **carol** 421 🔵 **alice** 346 🟡 **bob\\_b** 126 🟢 **quiet** 0\nCouldn't load: broken",
+  "color": 13963271,
+  "footer": {
+    "text": "Sat Sep 12 to Fri Sep 18"
+  },
+  "image": {
+    "url": "attachment://plays.png"
+  }
+}
