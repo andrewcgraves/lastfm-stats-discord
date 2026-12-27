@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
@@ -311,6 +313,67 @@ func TestRateLimitSpacesRequests(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed < 3*c.gap {
 		t.Fatalf("4 requests took %s, expected at least %s", elapsed, 3*c.gap)
+	}
+}
+
+// New's own pacing and backoff, on a fake clock.
+func TestProductionPacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var status []int // status of each request in turn; 200 when used up
+		c := New("")
+		c.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if len(status) > 0 {
+				w.WriteHeader(status[0])
+				status = status[1:]
+			}
+			fmt.Fprint(w, `{"payload":{"count":1}}`)
+		})}
+		timed := func() (time.Duration, error) {
+			start := time.Now()
+			_, err := c.Lookup(t.Context(), "alice")
+			return time.Since(start), err
+		}
+
+		if took, err := timed(); took != 0 || err != nil {
+			t.Errorf("the first request took %s (%v), want no wait", took, err)
+		}
+		if took, err := timed(); took != time.Second || err != nil {
+			t.Errorf("the next request took %s (%v), want 1s", took, err)
+		}
+		status = []int{500, 429, 503}
+		if took, err := timed(); took != 15*time.Second || err != nil {
+			t.Errorf("three failures took %s (%v), want a gap of 1s and waits of 2s, 4s and 8s", took, err)
+		}
+	})
+}
+
+func TestListensStopsAtThePageLimit(t *testing.T) {
+	var calls atomic.Int64
+	c, _ := newTestClient(t, "", func(w http.ResponseWriter, _ *http.Request) {
+		writeListens(t, w, []apiListen{listen(windowTo.Unix()-calls.Add(1), "t", "a")})
+	})
+	c.page = 1
+	if _, err := c.Listens(context.Background(), "alice", windowFrom, windowTo); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != maxPages {
+		t.Fatalf("made %d requests, want %d", calls.Load(), maxPages)
+	}
+}
+
+func TestErrorsCarryTheAPIsMessage(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"code":400,"error":"bad max_ts"}`: "HTTP status 400 Bad Request: bad max_ts",
+		`{"code":400}`:                      "HTTP status 400 Bad Request",
+		`<html>`:                            "HTTP status 400 Bad Request",
+	} {
+		c, _ := newTestClient(t, "", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, body)
+		})
+		if _, err := c.Lookup(context.Background(), "alice"); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("body %s: got %v, want it to end in %q", body, err, want)
+		}
 	}
 }
 
