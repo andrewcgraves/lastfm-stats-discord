@@ -30,7 +30,8 @@ type Config struct {
 	SpotifyID     string
 	SpotifySecret string
 
-	// DatabaseURL is the Postgres connection string holding the account links.
+	// DatabaseURL is the Postgres connection string holding the account links
+	// and the channel choices.
 	DatabaseURL string
 
 	// DigestSchedule is a standard 5-field cron expression evaluated in

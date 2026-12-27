@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"maps"
 	"os"
 	"slices"
 	"testing"
@@ -108,6 +109,74 @@ func TestImportKeepsExistingLinks(t *testing.T) {
 	}
 }
 
+func channels(t *testing.T, p *Postgres) map[Feed]string {
+	t.Helper()
+	got, err := p.Channels(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestChannelsRoundTrip(t *testing.T) {
+	p := open(t, pgtest.URL(t))
+	ctx := context.Background()
+	if got := channels(t, p); len(got) != 0 {
+		t.Fatalf("a feed nobody set should be absent, got %v", got)
+	}
+	// The store takes any feed, so adding one needs no migration.
+	for feed, id := range map[Feed]string{ListeningDigest: "123", "another-feed": "456"} {
+		if err := p.SetChannel(ctx, feed, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[Feed]string{ListeningDigest: "123", "another-feed": "456"}
+	if got := channels(t, p); !maps.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+
+	if err := p.SetChannel(ctx, ListeningDigest, "789"); err != nil {
+		t.Fatal(err)
+	}
+	want[ListeningDigest] = "789"
+	if got := channels(t, p); !maps.Equal(got, want) {
+		t.Fatalf("after replacing one channel got %v, want %v", got, want)
+	}
+}
+
+func TestSetChannelRejectsEmptyChannel(t *testing.T) {
+	p := open(t, pgtest.URL(t))
+	if err := p.SetChannel(context.Background(), ListeningDigest, ""); err == nil {
+		t.Fatal("expected an error")
+	}
+	if got := channels(t, p); len(got) != 0 {
+		t.Fatalf("nothing should be written, got %v", got)
+	}
+}
+
+// Databases made by earlier versions have the links table and nothing else.
+func TestExistingDatabaseGainsChannels(t *testing.T) {
+	databaseURL := pgtest.URL(t)
+	pgtest.Exec(t, databaseURL, `CREATE TABLE links (
+		discord_id BIGINT PRIMARY KEY,
+		service    TEXT NOT NULL CHECK (service IN ('lastfm', 'listenbrainz')),
+		name       TEXT NOT NULL CHECK (name <> ''),
+		linked_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+	)`)
+	pgtest.Exec(t, databaseURL, `INSERT INTO links (discord_id, service, name) VALUES (1, 'lastfm', 'alice')`)
+
+	p := open(t, databaseURL)
+	if err := p.SetChannel(context.Background(), ListeningDigest, "123"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := channels(t, p), (map[Feed]string{ListeningDigest: "123"}); !maps.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if got, want := users(t, p), []User{{DiscordID: 1, Service: listens.LastFM, Name: "alice"}}; !slices.Equal(got, want) {
+		t.Fatalf("existing links changed: got %+v, want %+v", got, want)
+	}
+}
+
 func TestPing(t *testing.T) {
 	p := open(t, pgtest.URL(t))
 	if err := p.Ping(context.Background()); err != nil {
@@ -116,7 +185,7 @@ func TestPing(t *testing.T) {
 }
 
 // The bot starts while the database is down, then works once it is back.
-func TestTableCreatedOnceDatabaseIsUsable(t *testing.T) {
+func TestTablesCreatedOnceDatabaseIsUsable(t *testing.T) {
 	base := os.Getenv("TEST_DATABASE_URL")
 	if base == "" {
 		t.Skip("TEST_DATABASE_URL is not set; skipping a test that needs Postgres")
@@ -132,7 +201,7 @@ func TestTableCreatedOnceDatabaseIsUsable(t *testing.T) {
 
 	pgtest.Exec(t, base, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize())
 	if err := p.LinkUser(ctx, u); err != nil {
-		t.Fatalf("the store should retry creating its table: %v", err)
+		t.Fatalf("the store should retry creating its tables: %v", err)
 	}
 	if got := users(t, p); !slices.Equal(got, []User{u}) {
 		t.Fatalf("got %+v, want %+v", got, u)
