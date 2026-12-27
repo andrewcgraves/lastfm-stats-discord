@@ -27,6 +27,7 @@ const (
 	errorColor     = 0x808080
 )
 
+//exhaustive:enforce
 var serviceColor = map[listens.Service]int{
 	listens.LastFM:       0xD51007,
 	listens.ListenBrainz: 0xEB743B,
