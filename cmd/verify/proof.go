@@ -61,7 +61,7 @@ func say(out io.Writer, format string, args ...any) {
 // command runs fn with a transcript that is also printed, and says where the
 // transcript is.
 func (s *stack) command(name string, out io.Writer, fn func(*proof) error) error {
-	p, err := s.newProof(time.Now().Format("150405")+"-"+name, out)
+	p, err := s.newProof(time.Now().Format("150405.000")+"-"+name, out)
 	if err != nil {
 		return err
 	}

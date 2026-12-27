@@ -141,7 +141,7 @@ func runAll(ctx context.Context, out io.Writer, s *stack, image string) (err err
 		return ctx.Err()
 	}
 	if board.failed > 0 {
-		return fmt.Errorf("%d failed", board.failed)
+		return fmt.Errorf("%d failed. If you meant to change what members see, update what the journey expects in cmd/verify/journeys.go", board.failed)
 	}
 	return nil
 }

@@ -13,7 +13,7 @@ The production image runs unmodified. Only the network around it is fake: a prox
 go run ./cmd/verify all
 ```
 
-This launches three stacks, runs every journey, prints one `ok` or `FAIL` line each with its evidence file, and always cleans up. It takes about 30 seconds with a warm build cache. Exit status 0 means that everything passed. Add `-image <ref>` to test an image that is already in Docker instead of building one.
+This launches three stacks, runs every journey, prints one `ok` or `FAIL` line each with its evidence file, and always cleans up. It takes about 30 seconds with a warm build cache. Exit status 0 means that everything passed. If a run you launched by hand is still up, remove it with `cleanup` first. Add `-image <ref>` to test an image that is already in Docker instead of building one.
 
 Run it after every change to the bot. To look at one behavior yourself, or to try something no journey covers, use the steps below.
 
@@ -23,7 +23,7 @@ Run it after every change to the bot. To look at one behavior yourself, or to tr
 go run ./cmd/verify launch
 ```
 
-Builds the image from the working tree and starts it with an empty database. It returns when the gateway is connected and the slash commands are registered, then runs `doctor`. Run it again after you edit code.
+Builds the image from the working tree and starts it with an empty database. It returns when the gateway is connected and the slash commands are registered, then runs `doctor`. Run it again after you edit code. `launch` and `all` empty the evidence folder first, so copy `.verify/<run>` before you run either if you still need it.
 
 ## Doctor
 
@@ -57,8 +57,6 @@ Everything goes to `.verify/<run>/`, which git ignores. Each command prints the 
 - `logs/` has one log per container.
 - `all` spreads over three runs: `<run>`, `<run>-schedule` and `<run>-outages`.
 
-`launch` and `all` start with an empty folder, so copy what you want to keep.
-
 ## Cleanup
 
 ```sh
@@ -73,7 +71,7 @@ Every command takes `-run <name>` (default `local`). Runs with different names, 
 
 ## When something fails
 
-- A `FAIL` line says what was expected, what was seen, and where the evidence is. Fix the bot. Do not loosen the journey.
+- A `FAIL` line says what was expected, what was seen, and where the evidence is. If the bot is wrong, fix the bot. If you meant to change what members see, update the expected text in `cmd/verify/journeys.go` and run `all` again. Never remove a check just to pass.
 - `not part of the world` or `not a route this world knows` means the bot now calls something new. If that is intended, teach it to `internal/fakeworld` with the limits from the service's documentation.
 - For a new user-facing behavior, add a journey to `cmd/verify/journeys.go` and a feature file here.
 

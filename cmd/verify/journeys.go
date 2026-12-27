@@ -225,7 +225,7 @@ func (s *stack) checkDigest(ctx context.Context, p *proof, msgs []fakeworld.Mess
 		}
 		var errs []error
 		for _, t := range texts {
-			errs = append(errs, p.check(strings.Contains(got, t), fmt.Sprintf("member %s's section (%s) to contain %s", member, what, t), got))
+			errs = append(errs, p.check(strings.Contains(got, t), fmt.Sprintf("member %s's section (%s) to contain %q", member, what, t), got))
 		}
 		return errors.Join(errs...)
 	}

@@ -18,7 +18,7 @@ Once a week the bot posts what everyone listened to: a section for each member w
 
 ## Driving it with verify-lastfm-bot
 
-Preconditions: link one account of each kind.
+Preconditions: link one account of each kind, or only the kind you need.
 
 - `slash 1001 link-listenbrainz listenbrainz-username=busy_bea`
 - `slash 1002 link-listenbrainz listenbrainz-username=failing_fay`
@@ -27,7 +27,7 @@ Preconditions: link one account of each kind.
 
 Then:
 
-- **Manual.** `slash 1001 manual-trigger` prints a section for each of the four members. 1002 has "Couldn't load", 1004 "listened to nothing", and the artist is written `\*NSYNC`.
+- **Manual.** `slash 1001 manual-trigger` prints a section for each of the four members. 1002 has "Couldn't load", 1004 has the note for a quiet week, and the artist is written `\*NSYNC`.
 - **Scheduled.** `digest` prints one `post` with the same sections.
 - **Chart.** Both commands save `plays.png` and print its path. Open it.
 - **All of it.** The `manual-digest` and `scheduled-digest` journeys of `all`.
