@@ -1,0 +1,82 @@
+---
+name: verify-lastfm-bot
+description: "Run the lastfm-stats-discord bot's real Docker image against a fake Discord, and prove what server members see: slash commands, account links, the weekly digest and its chart, and recovery from outages. Use after a change to main.go, internal/ or the Dockerfile, or when asked to verify, run, drive or try the bot. Needs Docker, but no bot token and no internet. Not for unit tests or lint; that is `make check`."
+---
+
+# Verify lastfm-stats-discord
+
+The production image runs unmodified. Only the network around it is fake: a proxy plays Discord, ListenBrainz and Last.fm, and refuses what the real services refuse. Run every command from the repo root.
+
+## Prove everything
+
+```sh
+go run ./cmd/verify all
+```
+
+This launches three stacks, runs every journey, prints one `ok` or `FAIL` line each with its evidence file, and always cleans up. It takes about 30 seconds with a warm build cache. Exit status 0 means that everything passed. Add `-image <ref>` to test an image that is already in Docker instead of building one.
+
+Run it after every change to the bot. To look at one behavior yourself, or to try something no journey covers, use the steps below.
+
+## Launch
+
+```sh
+go run ./cmd/verify launch
+```
+
+Builds the image from the working tree and starts it with an empty database. It returns when the gateway is connected and the slash commands are registered, then runs `doctor`. Run it again after you edit code.
+
+## Doctor
+
+```sh
+go run ./cmd/verify doctor
+```
+
+Changes nothing. It fails unless the run came from this checkout, runs the code you have now, is healthy, has sent nothing Discord would refuse, and has no way to the internet. Run it first when a result looks wrong.
+
+## Drive
+
+| Command after `go run ./cmd/verify` | What it does |
+| --- | --- |
+| `slash 1001 ping` | Uses a slash command as the member with that Discord ID, and prints what they see. Any number works as an ID. Options look like `lastfm-username=BusyBob`. |
+| `digest` | Makes the scheduled digest fire once and prints what the channel received. |
+| `links` | Prints the account links in Postgres. |
+| `messages` | Prints everything the bot said in the channel. |
+| `fault gateway on` | Breaks something until you turn it `off`. The faults are `gateway`, `database` and `lost-reply`. |
+| `logs` | Prints the bot's log, including from before a restart. |
+
+The accounts that exist on ListenBrainz and Last.fm are the `Listeners` table in `internal/fakeworld/listening.go`: a busy, a quiet and a failing one on each. Any other name is unknown.
+
+Read `features/README.md` before you drive a feature.
+
+## Evidence
+
+Everything goes to `.verify/<run>/`, which git ignores. Each command prints the path of its transcript. Quote the transcript in your report.
+
+- `attachments/` has the files the bot posted. Open the chart and look at it.
+- `world.json` has every request, and every violation. `messages.json` has the channel. `all` and `cleanup` write both.
+- `logs/` has one log per container.
+- `all` spreads over three runs: `<run>`, `<run>-schedule` and `<run>-outages`.
+
+`launch` and `all` start with an empty folder, so copy what you want to keep.
+
+## Cleanup
+
+```sh
+go run ./cmd/verify cleanup
+```
+
+Removes the containers, network, volume and images of this run, and nothing else. The evidence stays. Run it after every launch, also after a failed one.
+
+## Isolation
+
+Every command takes `-run <name>` (default `local`). Runs with different names, and runs from different checkouts, work at the same time. Ports are picked by Docker.
+
+## When something fails
+
+- A `FAIL` line says what was expected, what was seen, and where the evidence is. Fix the bot. Do not loosen the journey.
+- `not part of the world` or `not a route this world knows` means the bot now calls something new. If that is intended, teach it to `internal/fakeworld` with the limits from the service's documentation.
+- For a new user-facing behavior, add a journey to `cmd/verify/journeys.go` and a feature file here.
+
+## What this does not prove
+
+The fake Discord enforces documented limits and answers. It does not show how Discord renders a message, and it does not know undocumented behavior, permissions or rate limits. The listening services return fixed data in the documented shape. Say so when a change depends on any of these.

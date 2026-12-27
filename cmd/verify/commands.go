@@ -182,7 +182,9 @@ func (s *stack) digest(ctx context.Context, p *proof) (posted []fakeworld.Messag
 	}
 	const quiet = 300 * time.Millisecond // between the messages of one digest
 	since := time.Now()
-	err = s.poll(ctx, 3*time.Minute, func() (bool, error) {
+	// Longer than two failing members take. A digest that cannot be built is
+	// tried again only after a minute.
+	err = s.poll(ctx, 90*time.Second, func() (bool, error) {
 		msgs, err := w.Messages(ctx)
 		if err != nil {
 			return false, err
