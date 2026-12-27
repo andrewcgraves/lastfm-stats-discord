@@ -31,7 +31,7 @@ func (d *Digest) Messages() []*discordgo.MessageSend {
 	}
 	for _, e := range d.Embeds {
 		n := embedLength(e)
-		if len(cur) == maxEmbedsPerMessage || (len(cur) > 0 && chars+n > maxEmbedCharacters) {
+		if len(cur) == maxEmbedsPerMessage || chars+n > maxEmbedCharacters {
 			flush()
 		}
 		cur = append(cur, e)
@@ -46,7 +46,7 @@ func (d *Digest) filesFor(embeds []*discordgo.MessageEmbed) []*discordgo.File {
 	for _, f := range d.Files {
 		ref := "attachment://" + f.Name
 		for _, e := range embeds {
-			if (e.Image != nil && e.Image.URL == ref) || (e.Thumbnail != nil && e.Thumbnail.URL == ref) {
+			if e.Image != nil && e.Image.URL == ref {
 				files = append(files, &discordgo.File{Name: f.Name, ContentType: f.ContentType, Reader: bytes.NewReader(f.Data)})
 				break
 			}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/golden"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
 	"github.com/bwmarrin/discordgo"
@@ -102,7 +103,7 @@ func TestActivityGraphGolden(t *testing.T) {
 		errs: map[string]error{"broken": errors.New("down")},
 	}
 	_, e := graphEmbed(t, src, "alice", "bob_b", "broken", "carol", "quiet")
-	assertGolden(t, "graph_embed.golden.json", e)
+	golden.Assert(t, "graph_embed.golden.json", e)
 }
 
 func TestActivityGraphDrawsEveryLineInItsKeyColor(t *testing.T) {
