@@ -189,6 +189,7 @@ func (b *Bot) RunScheduledDigest(ctx context.Context) {
 	defer b.digestMu.Unlock()
 
 	log.Info("weekly digest started")
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
 
@@ -199,6 +200,10 @@ func (b *Bot) RunScheduledDigest(ctx context.Context) {
 		return true, err
 	}, maxAttempts(3), backoffFrom(time.Minute, 5*time.Minute))
 	if err != nil {
+		if parent.Err() != nil {
+			log.Warn("weekly digest abandoned because the bot is stopping")
+			return
+		}
 		log.Error("weekly digest failed", "err", err)
 		notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()

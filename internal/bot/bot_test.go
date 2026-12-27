@@ -587,6 +587,20 @@ func TestScheduledDigest(t *testing.T) {
 	})
 }
 
+// Stopping the bot mid-digest is not a failure members should hear about.
+func TestScheduledDigestStaysQuietOnShutdown(t *testing.T) {
+	h := newHarness(t)
+	ctx, stop := context.WithCancel(t.Context())
+	h.digest.fn = func(int) (*digest.Digest, error) {
+		stop()
+		return nil, context.Canceled
+	}
+	h.bot.RunScheduledDigest(ctx)
+	if got := h.discord.all(); len(got) != 0 {
+		t.Fatalf("the bot told the channel: %+v", got)
+	}
+}
+
 func TestScheduledDigestTrace(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		spans := tracetest.Record(t)
