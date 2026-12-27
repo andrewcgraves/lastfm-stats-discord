@@ -68,7 +68,7 @@ func (b *Builder) activityGraph(users []userListens, failed []string, now time.T
 	var lines []graphLine
 	plays := 0
 	for _, u := range users {
-		l := graphLine{name: u.user.Name}
+		l := graphLine{name: u.user.Name()}
 		days, l.counts = DailyCounts(u.listens, now, b.location())
 		for _, c := range l.counts {
 			l.total += int(c)

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenstest"
 )
 
 func TestParseDynamoScan(t *testing.T) {
@@ -23,10 +24,10 @@ func TestParseDynamoScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []User{
-		{DiscordID: 123456789012345678, Service: listens.LastFM, Name: "alice"},
-		{DiscordID: 4, Service: listens.ListenBrainz, Name: "carol"},
-		{DiscordID: 3, Service: listens.LastFM, Name: "bob"},  // trimmed
-		{DiscordID: 5, Service: listens.LastFM, Name: "dave"}, // both set: Last.fm wins
+		{DiscordID: 123456789012345678, Account: listenstest.Account(listens.LastFM, "alice")},
+		{DiscordID: 4, Account: listenstest.Account(listens.ListenBrainz, "carol")},
+		{DiscordID: 3, Account: listenstest.Account(listens.LastFM, "bob")},  // trimmed
+		{DiscordID: 5, Account: listenstest.Account(listens.LastFM, "dave")}, // both set: Last.fm wins
 	}
 	if !slices.Equal(users, want) {
 		t.Fatalf("got %+v\nwant %+v", users, want)

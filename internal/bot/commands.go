@@ -109,15 +109,17 @@ func (b *Bot) linkHandler(service listens.Service) commandHandler {
 			b.editResponse(s, i, log, fmt.Sprintf("%s isn't responding right now. Please try again in a few minutes.", label))
 			return
 		}
-		name = canonical
-
-		if err := b.store.LinkUser(ctx, store.User{DiscordID: discordID, Service: service, Name: name}); err != nil {
-			log.Error("saving link", "service", service, "user", name, "err", err)
+		account, err := listens.NewAccount(service, canonical)
+		if err == nil {
+			err = b.store.LinkUser(ctx, store.User{DiscordID: discordID, Account: account})
+		}
+		if err != nil {
+			log.Error("saving link", "service", service, "user", canonical, "err", err)
 			b.editResponse(s, i, log, "There was an unexpected error saving your link. Please try again.")
 			return
 		}
-		log.Info("linked account", "service", service, "user", name)
-		b.editResponse(s, i, log, fmt.Sprintf("(<@%d>) :link: (%s)", discordID, digest.Escape(name)))
+		log.Info("linked account", "service", service, "user", canonical)
+		b.editResponse(s, i, log, fmt.Sprintf("(<@%d>) :link: (%s)", discordID, digest.Escape(canonical)))
 	}
 }
 

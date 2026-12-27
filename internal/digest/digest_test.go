@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenstest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
 )
 
@@ -70,11 +71,11 @@ func newBuilder(sources listens.Sources, users []store.User) *Builder {
 func lastfmOnly(src *fakeSource) listens.Sources { return listens.Sources{listens.LastFM: src} }
 
 func lfmUser(id int64, name string) store.User {
-	return store.User{DiscordID: id, Service: listens.LastFM, Name: name}
+	return store.User{DiscordID: id, Account: listenstest.Account(listens.LastFM, name)}
 }
 
 func lbUser(id int64, name string) store.User {
-	return store.User{DiscordID: id, Service: listens.ListenBrainz, Name: name}
+	return store.User{DiscordID: id, Account: listenstest.Account(listens.ListenBrainz, name)}
 }
 
 // plays returns n listens of track by artist, the latest hoursAgo before fixedNow.

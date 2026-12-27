@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenstest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/pgtest"
 	"github.com/jackc/pgx/v5"
 )
@@ -38,18 +39,18 @@ func TestUsersRoundTrip(t *testing.T) {
 		t.Fatalf("a new database should have no links, got %+v", got)
 	}
 	for _, u := range []User{
-		{DiscordID: 123456789012345678, Service: listens.LastFM, Name: "alice"},
-		{DiscordID: 4, Service: listens.ListenBrainz, Name: "carol"},
-		{DiscordID: 3, Service: listens.LastFM, Name: "bob"},
+		{DiscordID: 123456789012345678, Account: listenstest.Account(listens.LastFM, "alice")},
+		{DiscordID: 4, Account: listenstest.Account(listens.ListenBrainz, "carol")},
+		{DiscordID: 3, Account: listenstest.Account(listens.LastFM, "bob")},
 	} {
 		if err := p.LinkUser(ctx, u); err != nil {
 			t.Fatal(err)
 		}
 	}
 	want := []User{
-		{DiscordID: 3, Service: listens.LastFM, Name: "bob"},
-		{DiscordID: 4, Service: listens.ListenBrainz, Name: "carol"},
-		{DiscordID: 123456789012345678, Service: listens.LastFM, Name: "alice"},
+		{DiscordID: 3, Account: listenstest.Account(listens.LastFM, "bob")},
+		{DiscordID: 4, Account: listenstest.Account(listens.ListenBrainz, "carol")},
+		{DiscordID: 123456789012345678, Account: listenstest.Account(listens.LastFM, "alice")},
 	}
 	if got := users(t, p); !slices.Equal(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
@@ -59,25 +60,15 @@ func TestUsersRoundTrip(t *testing.T) {
 func TestLinkUserReplacesPreviousLink(t *testing.T) {
 	p := open(t, pgtest.URL(t))
 	ctx := context.Background()
-	if err := p.LinkUser(ctx, User{DiscordID: 1, Service: listens.LastFM, Name: "alice"}); err != nil {
+	if err := p.LinkUser(ctx, User{DiscordID: 1, Account: listenstest.Account(listens.LastFM, "alice")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.LinkUser(ctx, User{DiscordID: 1, Service: listens.ListenBrainz, Name: "alice-lb"}); err != nil {
+	if err := p.LinkUser(ctx, User{DiscordID: 1, Account: listenstest.Account(listens.ListenBrainz, "alice-lb")}); err != nil {
 		t.Fatal(err)
 	}
-	want := []User{{DiscordID: 1, Service: listens.ListenBrainz, Name: "alice-lb"}}
+	want := []User{{DiscordID: 1, Account: listenstest.Account(listens.ListenBrainz, "alice-lb")}}
 	if got := users(t, p); !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want only the newest link %+v", got, want)
-	}
-}
-
-func TestLinkUserRejectsUnknownService(t *testing.T) {
-	p := open(t, pgtest.URL(t))
-	if err := p.LinkUser(context.Background(), User{DiscordID: 1, Service: "myspace", Name: "x"}); err == nil {
-		t.Fatal("expected an error")
-	}
-	if got := users(t, p); len(got) != 0 {
-		t.Fatalf("nothing should be written, got %+v", got)
 	}
 }
 
@@ -85,12 +76,12 @@ func TestImportKeepsExistingLinks(t *testing.T) {
 	p := open(t, pgtest.URL(t))
 	ctx := context.Background()
 	// Linked in the new database before the import ran.
-	if err := p.LinkUser(ctx, User{DiscordID: 1, Service: listens.ListenBrainz, Name: "new"}); err != nil {
+	if err := p.LinkUser(ctx, User{DiscordID: 1, Account: listenstest.Account(listens.ListenBrainz, "new")}); err != nil {
 		t.Fatal(err)
 	}
 	exported := []User{
-		{DiscordID: 1, Service: listens.LastFM, Name: "old"},
-		{DiscordID: 2, Service: listens.LastFM, Name: "bob"},
+		{DiscordID: 1, Account: listenstest.Account(listens.LastFM, "old")},
+		{DiscordID: 2, Account: listenstest.Account(listens.LastFM, "bob")},
 	}
 	added, err := p.Import(ctx, exported)
 	if err != nil || added != 1 {
@@ -100,8 +91,8 @@ func TestImportKeepsExistingLinks(t *testing.T) {
 		t.Fatalf("a second import added %d, %v; want 0", added, err)
 	}
 	want := []User{
-		{DiscordID: 1, Service: listens.ListenBrainz, Name: "new"},
-		{DiscordID: 2, Service: listens.LastFM, Name: "bob"},
+		{DiscordID: 1, Account: listenstest.Account(listens.ListenBrainz, "new")},
+		{DiscordID: 2, Account: listenstest.Account(listens.LastFM, "bob")},
 	}
 	if got := users(t, p); !slices.Equal(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
@@ -125,7 +116,7 @@ func TestTableCreatedOnceDatabaseIsUsable(t *testing.T) {
 	schema := pgtest.Unused(t, base)
 	p := open(t, pgtest.WithSearchPath(t, base, schema))
 	ctx := context.Background()
-	u := User{DiscordID: 1, Service: listens.LastFM, Name: "alice"}
+	u := User{DiscordID: 1, Account: listenstest.Account(listens.LastFM, "alice")}
 	if err := p.LinkUser(ctx, u); err == nil {
 		t.Fatal("expected an error while the database is unusable")
 	}

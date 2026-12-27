@@ -38,14 +38,15 @@ func ParseDynamoScan(r io.Reader) (users []User, skipped int, err error) {
 		if err != nil {
 			return nil, 0, fmt.Errorf("item %d: discordID %q is not a number", i, item.DiscordID.N)
 		}
-		switch lastfm, lb := strings.TrimSpace(item.LastFMName.S), strings.TrimSpace(item.ListenBrainzName.S); {
-		case lastfm != "":
-			users = append(users, User{DiscordID: id, Service: listens.LastFM, Name: lastfm})
-		case lb != "":
-			users = append(users, User{DiscordID: id, Service: listens.ListenBrainz, Name: lb})
-		default:
-			skipped++
+		account, err := listens.NewAccount(listens.LastFM, strings.TrimSpace(item.LastFMName.S))
+		if err != nil {
+			account, err = listens.NewAccount(listens.ListenBrainz, strings.TrimSpace(item.ListenBrainzName.S))
 		}
+		if err != nil {
+			skipped++
+			continue
+		}
+		users = append(users, User{DiscordID: id, Account: account})
 	}
 	return users, skipped, nil
 }

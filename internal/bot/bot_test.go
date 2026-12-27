@@ -16,6 +16,7 @@ import (
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/digest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenstest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
 	"github.com/bwmarrin/discordgo"
 )
@@ -277,7 +278,7 @@ func TestLink(t *testing.T) {
 			if got := content(t, reqs[1]); got != "(<@555>) :link: (Alice)" {
 				t.Errorf("content = %q", got)
 			}
-			want := store.User{DiscordID: 555, Service: lc.service, Name: "Alice"}
+			want := store.User{DiscordID: 555, Account: listenstest.Account(lc.service, "Alice")}
 			if len(h.store.linked) != 1 || h.store.linked[0] != want {
 				t.Errorf("stored = %+v, want %+v (the service's canonical name)", h.store.linked, want)
 			}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenstest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/pgtest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
 )
@@ -62,8 +63,8 @@ func TestImportDynamo(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := []store.User{
-				{DiscordID: 1, Service: listens.ListenBrainz, Name: "alice"},
-				{DiscordID: 2, Service: listens.LastFM, Name: "bob"},
+				{DiscordID: 1, Account: listenstest.Account(listens.ListenBrainz, "alice")},
+				{DiscordID: 2, Account: listenstest.Account(listens.LastFM, "bob")},
 			}
 			if !slices.Equal(got, want) {
 				t.Fatalf("got %+v\nwant %+v", got, want)

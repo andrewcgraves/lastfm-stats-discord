@@ -12,11 +12,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// User links a Discord account to one account on one listening service.
+// User links a Discord account to one listening account.
 type User struct {
 	DiscordID int64
-	Service   listens.Service
-	Name      string
+	listens.Account
 }
 
 // Store reads and writes account links.
@@ -81,15 +80,12 @@ func (p *Postgres) Ping(ctx context.Context) error {
 // LinkUser creates or replaces the link for u.DiscordID, so linking another
 // service drops the previous one.
 func (p *Postgres) LinkUser(ctx context.Context, u User) error {
-	if err := checkService(u.Service); err != nil {
-		return err
-	}
 	if err := p.ensureSchema(ctx); err != nil {
 		return err
 	}
 	_, err := p.pool.Exec(ctx, `INSERT INTO links (discord_id, service, name) VALUES ($1, $2, $3)
 		ON CONFLICT (discord_id) DO UPDATE SET service = excluded.service, name = excluded.name, linked_at = now()`,
-		u.DiscordID, u.Service, u.Name)
+		u.DiscordID, u.Service(), u.Name())
 	if err != nil {
 		return fmt.Errorf("saving link for %d: %w", u.DiscordID, err)
 	}
@@ -105,7 +101,23 @@ func (p *Postgres) Users(ctx context.Context) ([]User, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading links: %w", err)
 	}
-	users, err := pgx.CollectRows(rows, pgx.RowToStructByPos[User])
+	users, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (User, error) {
+		var (
+			id      int64
+			service listens.Service
+			name    string
+		)
+		if err := row.Scan(&id, &service, &name); err != nil {
+			return User{}, err
+		}
+		// The table's CHECK constraints rule this error out. If it happens the
+		// table is not the one this version made, so say so and stop.
+		account, err := listens.NewAccount(service, name)
+		if err != nil {
+			return User{}, fmt.Errorf("link for %d: %w", id, err)
+		}
+		return User{DiscordID: id, Account: account}, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("reading links: %w", err)
 	}
@@ -117,11 +129,6 @@ func (p *Postgres) Users(ctx context.Context) ([]User, error) {
 // made after the export, so it is kept, and running the same import again
 // adds nothing.
 func (p *Postgres) Import(ctx context.Context, users []User) (added int, err error) {
-	for _, u := range users {
-		if err := checkService(u.Service); err != nil {
-			return 0, err
-		}
-	}
 	if err := p.ensureSchema(ctx); err != nil {
 		return 0, err
 	}
@@ -132,7 +139,7 @@ func (p *Postgres) Import(ctx context.Context, users []User) (added int, err err
 	defer tx.Rollback(ctx) //nolint:errcheck // a no-op after Commit
 	for _, u := range users {
 		tag, err := tx.Exec(ctx, `INSERT INTO links (discord_id, service, name) VALUES ($1, $2, $3)
-			ON CONFLICT (discord_id) DO NOTHING`, u.DiscordID, u.Service, u.Name)
+			ON CONFLICT (discord_id) DO NOTHING`, u.DiscordID, u.Service(), u.Name())
 		if err != nil {
 			return 0, fmt.Errorf("importing link for %d: %w", u.DiscordID, err)
 		}
@@ -142,12 +149,4 @@ func (p *Postgres) Import(ctx context.Context, users []User) (added int, err err
 		return 0, err
 	}
 	return added, nil
-}
-
-func checkService(s listens.Service) error {
-	switch s {
-	case listens.LastFM, listens.ListenBrainz:
-		return nil
-	}
-	return fmt.Errorf("unknown service %q", s)
 }
