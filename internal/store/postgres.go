@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/trace"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -79,11 +80,13 @@ func (p *Postgres) Ping(ctx context.Context) error {
 
 // LinkUser creates or replaces the link for u.DiscordID, so linking another
 // service drops the previous one.
-func (p *Postgres) LinkUser(ctx context.Context, u User) error {
+func (p *Postgres) LinkUser(ctx context.Context, u User) (err error) {
+	ctx, end := trace.Start(ctx, "store link user")
+	defer func() { end(err) }()
 	if err := p.ensureSchema(ctx); err != nil {
 		return err
 	}
-	_, err := p.pool.Exec(ctx, `INSERT INTO links (discord_id, service, name) VALUES ($1, $2, $3)
+	_, err = p.pool.Exec(ctx, `INSERT INTO links (discord_id, service, name) VALUES ($1, $2, $3)
 		ON CONFLICT (discord_id) DO UPDATE SET service = excluded.service, name = excluded.name, linked_at = now()`,
 		u.DiscordID, u.Service(), u.Name())
 	if err != nil {
@@ -93,7 +96,9 @@ func (p *Postgres) LinkUser(ctx context.Context, u User) error {
 }
 
 // Users returns every linked account, ordered by Discord ID.
-func (p *Postgres) Users(ctx context.Context) ([]User, error) {
+func (p *Postgres) Users(ctx context.Context) (users []User, err error) {
+	ctx, end := trace.Start(ctx, "store users")
+	defer func() { end(err) }()
 	if err := p.ensureSchema(ctx); err != nil {
 		return nil, err
 	}
@@ -101,7 +106,7 @@ func (p *Postgres) Users(ctx context.Context) ([]User, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading links: %w", err)
 	}
-	users, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (User, error) {
+	users, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (User, error) {
 		var (
 			id      int64
 			service listens.Service

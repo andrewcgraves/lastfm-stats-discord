@@ -25,6 +25,7 @@ import (
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenbrainz"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/trace"
 	"github.com/robfig/cron/v3"
 )
 
@@ -67,6 +68,22 @@ func run() int {
 	defer stop()
 	ctx, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
+
+	if cfg.Tracing {
+		stop, err := trace.Setup(ctx, log, version)
+		if err != nil {
+			log.Error("setting up tracing", "err", err)
+			return 1
+		}
+		defer func() {
+			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := stop(flushCtx); err != nil {
+				log.Warn("sending the last traces", "err", err)
+			}
+		}()
+		log.Info("tracing enabled")
+	}
 
 	db, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {

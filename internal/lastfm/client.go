@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/trace"
 )
 
 const (
@@ -170,6 +171,8 @@ func (c *Client) call(ctx context.Context, method string, params url.Values, out
 }
 
 func (c *Client) do(ctx context.Context, method string, params url.Values, out any) (retry bool, err error) {
+	ctx, end := trace.Start(ctx, "lastfm "+method)
+	defer func() { end(err) }()
 	if err := c.wait(ctx); err != nil {
 		return false, err
 	}

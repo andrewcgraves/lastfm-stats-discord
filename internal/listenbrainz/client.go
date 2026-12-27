@@ -12,10 +12,12 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/trace"
 )
 
 const (
@@ -157,6 +159,8 @@ func (c *Client) call(ctx context.Context, path string, params url.Values, out a
 
 // do performs one request. wait is how long the server asked us to back off.
 func (c *Client) do(ctx context.Context, path string, params url.Values, out any) (retry bool, wait time.Duration, err error) {
+	ctx, end := trace.Start(ctx, "listenbrainz "+path[strings.LastIndex(path, "/")+1:])
+	defer func() { end(err) }()
 	if err := c.wait(ctx); err != nil {
 		return false, 0, err
 	}

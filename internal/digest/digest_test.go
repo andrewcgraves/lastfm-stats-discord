@@ -13,6 +13,7 @@ import (
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenstest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/tracetest"
 )
 
 type fakeSource struct {
@@ -191,6 +192,7 @@ func TestNoListensThisWeek(t *testing.T) {
 // One user's failure (or a panic, or an unconfigured service) must not break
 // the digest for others.
 func TestFailuresAreIsolatedPerUser(t *testing.T) {
+	spans := tracetest.Record(t)
 	lfm := &fakeSource{
 		listens: map[string][]listens.Listen{"good": plays(1, "S", "Artist A", 1)},
 		errs:    map[string]error{"broken": errors.New("last.fm down")},
@@ -217,6 +219,23 @@ func TestFailuresAreIsolatedPerUser(t *testing.T) {
 	for title, want := range checks {
 		if !strings.Contains(byTitle[title], want) {
 			t.Errorf("embed %q = %q, want it to contain %q", title, byTitle[title], want)
+		}
+	}
+	// The digest succeeded, and its trace says which parts did not.
+	wantSpans := []string{
+		"digest build > digest user service=lastfm listens=0 !last.fm down",
+		"digest build > digest user service=lastfm listens=1",
+		"digest build > digest user service=listenbrainz listens=0 !user is linked to a service that is not configured",
+		"digest build > digest user service=lastfm listens=0 !panic: ",
+		"digest build",
+	}
+	got := spans()
+	if len(got) != len(wantSpans) {
+		t.Fatalf("spans = %q", got)
+	}
+	for i, want := range wantSpans {
+		if !strings.HasPrefix(got[i], want) {
+			t.Errorf("span %d = %q, want %q", i, got[i], want)
 		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/tracetest"
 )
 
 // newTestClient points a client at handler with retries and rate limiting
@@ -330,5 +331,22 @@ func TestGarbageNumbersAreAnError(t *testing.T) {
 	})
 	if got, err := c.Listens(context.Background(), "u", windowFrom, windowTo); err == nil {
 		t.Fatalf("expected an error, got %+v", got)
+	}
+}
+
+func TestEachAttemptIsTraced(t *testing.T) {
+	spans := tracetest.Record(t)
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	if _, err := c.Lookup(t.Context(), "alice"); err == nil {
+		t.Fatal("expected an error")
+	}
+	got := spans()
+	if len(got) != maxAttempts {
+		t.Fatalf("got %d spans, want one per attempt: %q", len(got), got)
+	}
+	for _, s := range got {
+		if !strings.HasPrefix(s, "lastfm user.getInfo !") || !strings.HasSuffix(s, "502 Bad Gateway") {
+			t.Errorf("span = %q", s)
+		}
 	}
 }

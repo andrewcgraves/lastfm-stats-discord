@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/tracetest"
 )
 
 // newTestClient points a client at handler with rate limiting off and every
@@ -430,5 +431,22 @@ func TestEscapesUserNameInPath(t *testing.T) {
 	}
 	if path != "/1/user/a%2Fb%20c/listen-count" {
 		t.Fatalf("path = %s", path)
+	}
+}
+
+func TestEachAttemptIsTraced(t *testing.T) {
+	spans := tracetest.Record(t)
+	c, _ := newTestClient(t, "", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	if _, err := c.Lookup(t.Context(), "alice"); err == nil {
+		t.Fatal("expected an error")
+	}
+	got := spans()
+	if len(got) != maxAttempts {
+		t.Fatalf("got %d spans, want one per attempt: %q", len(got), got)
+	}
+	for _, s := range got {
+		if !strings.HasPrefix(s, "listenbrainz listen-count !") || !strings.HasSuffix(s, "502 Bad Gateway") {
+			t.Errorf("span = %q", s)
+		}
 	}
 }

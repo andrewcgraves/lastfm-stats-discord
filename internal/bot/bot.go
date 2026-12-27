@@ -16,6 +16,7 @@ import (
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/digest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/trace"
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -280,14 +281,18 @@ func (b *Bot) onInteraction(s *discordgo.Session, i *discordgo.InteractionCreate
 		return
 	}
 	log := b.log.With("command", name, "user", interactionUser(i).ID, "guild", i.GuildID)
+	ctx, end := trace.Start(b.ctx, "command "+name)
+	var err error
+	defer func() { end(err) }()
 	defer func() {
 		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
 			log.Error("command panicked", "panic", r, "stack", string(debug.Stack()))
 			b.respondError(s, i, "Something went wrong running that command.")
 		}
 	}()
 	start := time.Now()
-	h(s, i, log)
+	h(ctx, s, i, log)
 	log.Info("handled command", "took", time.Since(start).Round(time.Millisecond))
 }
 

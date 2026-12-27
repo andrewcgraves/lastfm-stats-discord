@@ -19,6 +19,7 @@ import (
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenstest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/tracetest"
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -582,6 +583,30 @@ func TestScheduledDigest(t *testing.T) {
 		reqs := h.discord.all()
 		if len(reqs) != 2 || reqs[0].Path != "/channels/chan-1/messages" || embedCount(t, reqs[0]) != 10 || embedCount(t, reqs[1]) != 1 {
 			t.Fatalf("requests = %+v", reqs)
+		}
+	})
+}
+
+func TestScheduledDigestTrace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		spans := tracetest.Record(t)
+		h := newHarness(t)
+		posts := 0
+		h.discord.respond = func(recorded) (int, string) {
+			if posts++; posts == 1 {
+				return http.StatusForbidden, `{"message":"Missing Access"}`
+			}
+			return http.StatusOK, `{"id":"1"}`
+		}
+		h.bot.RunScheduledDigest(t.Context())
+		h.bot.onInteraction(h.bot.s, command("ping"))
+
+		got := spans()
+		if len(got) != 3 ||
+			!strings.HasPrefix(got[0], "weekly digest > discord post message message=1 !HTTP 403") ||
+			!strings.HasPrefix(got[1], "weekly digest !message 1: HTTP 403") ||
+			got[2] != "command ping" {
+			t.Errorf("spans = %q", got)
 		}
 	})
 }

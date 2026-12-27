@@ -116,3 +116,10 @@ linters:
           deny:
             - pkg: github.com/jackc/pgx
               desc: only internal/store talks to the database. Add a method to the store and call that.
+        tracing:
+          files:
+            - "!**/internal/trace/**"
+            - "!**/internal/tracetest/**"
+          deny:
+            - pkg: go.opentelemetry.io
+              desc: use internal/trace. The ready-made instrumentation records request URLs, which hold the Last.fm API key and Discord interaction tokens.

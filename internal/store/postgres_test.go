@@ -4,12 +4,14 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenstest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/pgtest"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/tracetest"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -133,10 +135,17 @@ func TestTableCreatedOnceDatabaseIsUsable(t *testing.T) {
 }
 
 func TestOpenDoesNotNeedTheDatabase(t *testing.T) {
+	spans := tracetest.Record(t)
 	p := open(t, "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := p.Ping(ctx); err == nil {
 		t.Fatal("Ping should fail when nothing is listening")
+	}
+	if _, err := p.Users(ctx); err == nil {
+		t.Fatal("Users should fail when nothing is listening")
+	}
+	if got := spans(); len(got) != 1 || !strings.HasPrefix(got[0], "store users !creating links table: ") {
+		t.Errorf("spans = %q, want one failed read", got)
 	}
 }

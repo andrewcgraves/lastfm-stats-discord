@@ -60,6 +60,7 @@ set in the environment win over the file.
 | `HEALTH_PORT` | | `8080` (or `PORT`) | Port for `GET /healthz`. `off` disables it. |
 | `WATCHDOG_RECONNECT_AFTER` | | `5m` | Force a fresh gateway connection after the connection has been unhealthy this long. |
 | `WATCHDOG_EXIT_AFTER` | | `30m` | Exit (for a supervisor restart) after the connection has been unhealthy this long. `0` disables. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | | | Send traces to this OpenTelemetry collector over HTTP, e.g. `http://collector:4318`. Without it, tracing is off. See [Tracing](#tracing). |
 | `LOG_LEVEL` | | `info` | `debug`, `info`, `warn` or `error`. |
 
 `TABLE_NAME`, `AWS_REGION`, `LASTFM_API_SECRET` and `BACKBLAZE_*` are no
@@ -87,6 +88,17 @@ attached to the Discord message directly, so Backblaze isn't needed.
 - **Discord limits:** digests are split into messages of at most 10
   embeds / 6000 characters. Slash commands acknowledge within Discord's
   3-second window and send their result afterwards.
+
+## Tracing
+
+A trace shows what one digest or command did: each member, each Last.fm or
+ListenBrainz request and its retries, each database call and each Discord
+message, with timings and errors. The other standard `OTEL_EXPORTER_OTLP_*`
+variables (such as `OTEL_EXPORTER_OTLP_HEADERS` for a hosted service's API key)
+and `OTEL_SERVICE_NAME` work too. Only the HTTP protocol is supported, not gRPC.
+
+Spans never hold request URLs, because those contain the Last.fm API key and
+Discord's interaction tokens. Error text can contain a member's username.
 
 ## Development
 
