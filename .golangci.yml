@@ -123,3 +123,10 @@ linters:
           deny:
             - pkg: go.opentelemetry.io
               desc: use internal/trace. The ready-made instrumentation records request URLs, which hold the Last.fm API key and Discord interaction tokens.
+        verification:
+          files:
+            - "!**/cmd/verify/**"
+            - "!**/internal/fakeworld/**"
+          deny:
+            - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal/fakeworld
+              desc: the fake world stays outside the bot. Fake the service with httptest in a unit test, or add a journey to cmd/verify.
