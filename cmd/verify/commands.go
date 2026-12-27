@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/csv"
 	"errors"
@@ -203,7 +204,8 @@ func (s *stack) digest(ctx context.Context, p *proof) (posted []fakeworld.Messag
 		return delivered && time.Since(since) > quiet, nil
 	})
 	if err != nil {
-		return posted, fmt.Errorf("waiting for the scheduled digest: %w", err)
+		got := cmp.Or(show(posted), "no post")
+		return posted, fmt.Errorf("expected the scheduled digest in the channel; saw %s: %w. The bot's log is in %s", got, err, s.rel(s.path("logs")))
 	}
 	p.logf("the channel received %d message(s):\n%s", len(posted), show(posted))
 	return posted, nil
