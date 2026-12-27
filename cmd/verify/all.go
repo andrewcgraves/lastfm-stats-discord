@@ -64,6 +64,7 @@ func (b *scoreboard) report(s *stack, name string, took time.Duration, err error
 }
 
 // run runs journeys one after the other. A failure does not stop the next one.
+// Ctrl-C does, and says nothing about the journeys it cut short.
 func (b *scoreboard) run(ctx context.Context, s *stack, journeys []journey) {
 	for _, j := range journeys {
 		start := time.Now()
@@ -73,6 +74,9 @@ func (b *scoreboard) run(ctx context.Context, s *stack, journeys []journey) {
 				p.logf("FAILED: %v", err)
 			}
 			err = errors.Join(err, p.Close())
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		b.report(s, j.name, time.Since(start), err)
 	}
