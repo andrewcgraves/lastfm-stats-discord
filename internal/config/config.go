@@ -105,7 +105,7 @@ func FromEnv() (*Config, error) {
 	}
 	c.DigestLocation = loc
 
-	c.ActivityGraph, err = envBool("DIGEST_ACTIVITY_GRAPH", false)
+	c.ActivityGraph, err = envBool("DIGEST_ACTIVITY_GRAPH", true)
 	if err != nil {
 		errs = append(errs, err)
 	}

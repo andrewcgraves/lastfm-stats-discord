@@ -20,6 +20,7 @@ type fakeSource struct {
 	errs    map[string]error
 	panics  map[string]bool
 	calls   []string
+	from    time.Time // start of the last window requested
 }
 
 func (f *fakeSource) Lookup(_ context.Context, name string) (string, error) { return name, nil }
@@ -27,10 +28,11 @@ func (f *fakeSource) Lookup(_ context.Context, name string) (string, error) { re
 func (f *fakeSource) Listens(_ context.Context, name string, from, to time.Time) ([]listens.Listen, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !to.Equal(fixedNow) || to.Sub(from) != 7*24*time.Hour {
-		panic("listens window should be the week ending now")
+	if !to.Equal(fixedNow) || to.Sub(from) < 7*24*time.Hour || to.Sub(from) >= 8*24*time.Hour {
+		panic("listens window should be the week ending now, plus at most the rest of its first day")
 	}
 	f.calls = append(f.calls, name)
+	f.from = from
 	if f.panics[name] {
 		panic("boom")
 	}

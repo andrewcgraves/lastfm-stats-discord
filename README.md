@@ -1,7 +1,7 @@
 # lastfm-stats-discord
 
 A Discord bot that posts a weekly digest of each member's listening (top
-tracks, top artists and play count), with an optional chart of plays per day.
+tracks, top artists and play count), with a chart of everyone's plays per day.
 Each member links one account, on either [Last.fm](https://www.last.fm) or
 [ListenBrainz](https://listenbrainz.org), and the digest reads them from the
 service they linked.
@@ -56,7 +56,7 @@ set in the environment win over the file.
 | `SPOTIFY_ID` / `SPOTIFY_SECRET` | | | Spotify app credentials, used for artist thumbnails. Without them, embeds have no thumbnail. |
 | `DIGEST_SCHEDULE` | | `30 12 * * 6` | Cron expression for the weekly post (default: Saturdays 12:30). |
 | `DIGEST_TIMEZONE` | | `UTC` | IANA time zone for the schedule and the graph's days, e.g. `America/Los_Angeles`. |
-| `DIGEST_ACTIVITY_GRAPH` | | `false` | Attach a chart of plays per day to the digest. |
+| `DIGEST_ACTIVITY_GRAPH` | | `true` | End the digest with a chart of plays per day, over the seven full days before it is posted. `false` turns it off. |
 | `HEALTH_PORT` | | `8080` (or `PORT`) | Port for `GET /healthz`. `off` disables it. |
 | `WATCHDOG_RECONNECT_AFTER` | | `5m` | Force a fresh gateway connection after the connection has been unhealthy this long. |
 | `WATCHDOG_EXIT_AFTER` | | `30m` | Exit (for a supervisor restart) after the connection has been unhealthy this long. `0` disables. |
