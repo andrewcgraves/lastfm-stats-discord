@@ -265,6 +265,41 @@ func TestScheduledDigestChannel(t *testing.T) {
 	}
 }
 
+// A channel that worked when it was chosen can be deleted later.
+func TestScheduledDigestWhenTheChannelIsGone(t *testing.T) {
+	h := newHarness(t)
+	h.store.channels = map[store.Feed]string{store.ListeningDigest: "chan-2"}
+	h.discord.respond = func(r recorded) (int, string) {
+		if r.Path == "/channels/chan-2/messages" {
+			return http.StatusNotFound, `{"message":"Unknown Channel","code":10003}`
+		}
+		return http.StatusOK, `{"id":"1"}`
+	}
+	h.bot.RunScheduledDigest(context.Background())
+
+	reqs := h.discord.all()
+	if len(reqs) != 3 {
+		t.Fatalf("want one refused post, a notice and the digest, got %+v", reqs)
+	}
+	if reqs[1].Path != "/channels/chan-1/messages" || !strings.Contains(content(t, reqs[1]), "can't post in <#chan-2>") {
+		t.Errorf("the default channel should be told why, got %+v", reqs[1])
+	}
+	if reqs[2].Path != "/channels/chan-1/messages" || embedCount(t, reqs[2]) != 1 {
+		t.Errorf("the digest should go to the default channel, got %+v", reqs[2])
+	}
+}
+
+func TestScheduledDigestWhenTheDefaultChannelIsGone(t *testing.T) {
+	h := newHarness(t)
+	h.discord.respond = func(recorded) (int, string) {
+		return http.StatusNotFound, `{"message":"Unknown Channel","code":10003}`
+	}
+	h.bot.RunScheduledDigest(context.Background())
+	if n := len(h.discord.all()); n != 1 {
+		t.Fatalf("there is nowhere else to post, got %d requests", n)
+	}
+}
+
 func TestChannelsRegistration(t *testing.T) {
 	h := newHarness(t)
 	h.discord.respond = func(recorded) (int, string) { return http.StatusOK, `[]` }

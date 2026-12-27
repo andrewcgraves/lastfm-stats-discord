@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -203,7 +204,17 @@ func (b *Bot) RunScheduledDigest(ctx context.Context) {
 			discordgo.WithContext(notifyCtx))
 		return
 	}
-	if err := b.PostDigest(ctx, b.channelFor(ctx, log, store.ListeningDigest), d); err != nil {
+	channelID := b.channelFor(ctx, log, store.ListeningDigest)
+	err = b.PostDigest(ctx, channelID, d)
+	if rejected(err) && channelID != b.channelID {
+		// The chosen channel was deleted, or the bot lost access to it.
+		log.Warn("can't post in the configured channel; using the default", "channel", channelID, "default", b.channelID, "err", err)
+		_, _ = b.s.ChannelMessageSend(b.channelID,
+			fmt.Sprintf("I can't post in <#%s> any more, so this week's digest is here. Choose another channel with `/channels set`.", channelID),
+			discordgo.WithContext(ctx))
+		err = b.PostDigest(ctx, b.channelID, d)
+	}
+	if err != nil {
 		log.Error("posting weekly digest", "err", err)
 		return
 	}
@@ -217,17 +228,21 @@ func (b *Bot) PostDigest(ctx context.Context, channelID string, d *digest.Digest
 			// Rebuild so attachment readers start from the beginning on retries.
 			msg := d.Messages()[idx]
 			_, err := b.s.ChannelMessageSendComplex(channelID, msg, discordgo.WithContext(ctx))
-			var rest *discordgo.RESTError
-			if errors.As(err, &rest) && rest.Response != nil && rest.Response.StatusCode >= 400 && rest.Response.StatusCode < 500 && rest.Response.StatusCode != 429 {
-				return false, err // bad request / missing permissions: retrying won't help
-			}
-			return true, err
+			return !rejected(err), err
 		}, maxAttempts(5), backoffFrom(5*time.Second, time.Minute))
 		if err != nil {
 			return fmt.Errorf("message %d: %w", idx+1, err)
 		}
 	}
 	return nil
+}
+
+// rejected reports whether Discord refused a request for good, such as for
+// missing permissions or a deleted channel, so that retrying won't help.
+func rejected(err error) bool {
+	var rest *discordgo.RESTError
+	return errors.As(err, &rest) && rest.Response != nil && rest.Response.StatusCode >= 400 &&
+		rest.Response.StatusCode < 500 && rest.Response.StatusCode != http.StatusTooManyRequests
 }
 
 func (b *Bot) respond(s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger, data *discordgo.InteractionResponseData) {

@@ -31,7 +31,8 @@ the previous link.
 
 `/channels` needs the Manage Server permission, which you can change under
 Server Settings → Integrations. It only works in the server `CHANNEL_ID`
-belongs to.
+belongs to. If a chosen channel is later deleted or closed to the bot, the
+digest goes to `CHANNEL_ID` with a note saying so.
 
 ## Running
 
