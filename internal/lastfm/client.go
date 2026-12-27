@@ -56,6 +56,7 @@ type Client struct {
 	http    *http.Client
 	backoff func(attempt int) time.Duration
 	gap     time.Duration
+	limit   int // listens per page
 
 	mu   sync.Mutex
 	next time.Time
@@ -71,6 +72,7 @@ func New(apiKey string) *Client {
 		http:    &http.Client{Timeout: 20 * time.Second},
 		backoff: func(attempt int) time.Duration { return time.Duration(1<<attempt) * time.Second },
 		gap:     minRequestGap,
+		limit:   recentPageSize,
 	}
 }
 
@@ -114,12 +116,12 @@ func (c *Client) Listens(ctx context.Context, user string, from, to time.Time) (
 	var out []listens.Listen
 	for page := 1; page <= maxRecentPages; page++ {
 		var resp recentTracksResponse
-		if err := c.call(ctx, "user.getRecentTracks", recentParams(user, from, to, page), &resp); err != nil {
+		if err := c.call(ctx, "user.getRecentTracks", c.recentParams(user, from, to, page), &resp); err != nil {
 			return nil, err
 		}
 		for _, t := range resp.RecentTracks.Track {
-			if t.Date == nil || t.Date.UTS <= 0 {
-				continue
+			if t.Date == nil {
+				continue // now playing
 			}
 			at := time.Unix(int64(t.Date.UTS), 0)
 			if at.Before(from) || at.After(to) {
@@ -134,13 +136,13 @@ func (c *Client) Listens(ctx context.Context, user string, from, to time.Time) (
 	return out, nil
 }
 
-func recentParams(user string, from, to time.Time, page int) url.Values {
+func (c *Client) recentParams(user string, from, to time.Time, page int) url.Values {
 	return url.Values{
 		"user":  {user},
 		"from":  {strconv.FormatInt(from.Unix(), 10)},
 		"to":    {strconv.FormatInt(to.Unix(), 10)},
 		"page":  {strconv.Itoa(page)},
-		"limit": {strconv.Itoa(recentPageSize)},
+		"limit": {strconv.Itoa(c.limit)},
 	}
 }
 
@@ -188,6 +190,11 @@ func (c *Client) do(ctx context.Context, method string, params url.Values, out a
 
 	resp, err := c.http.Do(req)
 	if err != nil {
+		// A url.Error prints the whole URL, and the URL holds the API key.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return true, err // network errors and timeouts are worth retrying
 	}
 	defer resp.Body.Close()
