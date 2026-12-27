@@ -38,6 +38,7 @@ type Client struct {
 	backoff func(attempt int) time.Duration
 	sleep   func(ctx context.Context, d time.Duration) error
 	gap     time.Duration
+	page    int // listens per request
 
 	mu   sync.Mutex
 	next time.Time
@@ -55,6 +56,7 @@ func New(token string) *Client {
 		backoff: func(attempt int) time.Duration { return time.Duration(1<<attempt) * time.Second },
 		sleep:   sleepCtx,
 		gap:     minRequestGap,
+		page:    pageSize,
 	}
 }
 
@@ -83,8 +85,9 @@ type listensResponse struct {
 // Listens returns every listen in [from, to].
 //
 // The API's min_ts and max_ts are exclusive and results come newest first, so
-// the window is widened by a second on each side and paged backwards from to
-// by moving max_ts to the oldest listen seen.
+// the window is widened by a second on each side and paged backwards from to.
+// A full page may end partway through a second, so its oldest second is left
+// for the next page to return whole.
 func (c *Client) Listens(ctx context.Context, user string, from, to time.Time) ([]listens.Listen, error) {
 	path := "user/" + url.PathEscape(user) + "/listens"
 	minTS, maxTS := from.Unix()-1, to.Unix()+1
@@ -93,25 +96,33 @@ func (c *Client) Listens(ctx context.Context, user string, from, to time.Time) (
 		params := url.Values{
 			"min_ts": {strconv.FormatInt(minTS, 10)},
 			"max_ts": {strconv.FormatInt(maxTS, 10)},
-			"count":  {strconv.Itoa(pageSize)},
+			"count":  {strconv.Itoa(c.page)},
 		}
 		var resp listensResponse
 		if err := c.call(ctx, path, params, &resp); err != nil {
 			return nil, err
 		}
 		got := resp.Payload.Listens
+		oldest, newest := maxTS, minTS
 		for _, l := range got {
-			if l.ListenedAt < maxTS {
-				maxTS = l.ListenedAt
-			}
+			oldest, newest = min(oldest, l.ListenedAt), max(newest, l.ListenedAt)
+		}
+		last := len(got) < c.page
+		// A page that is all one second cannot be split further, so it is kept.
+		refetch := !last && newest > oldest
+		for _, l := range got {
 			at := time.Unix(l.ListenedAt, 0)
-			if l.ListenedAt <= 0 || at.Before(from) || at.After(to) {
+			if at.Before(from) || at.After(to) || (refetch && l.ListenedAt == oldest) {
 				continue
 			}
 			out = append(out, listens.Listen{At: at, Track: l.TrackMetadata.TrackName, Artist: l.TrackMetadata.ArtistName})
 		}
-		if len(got) < pageSize {
+		if last {
 			break
+		}
+		maxTS = oldest
+		if refetch {
+			maxTS++
 		}
 	}
 	return out, nil
