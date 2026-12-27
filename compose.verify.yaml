@@ -1,0 +1,83 @@
+# The stack `go run ./cmd/verify` drives: the production image, with only the
+# network around it faked. Start it with that command, which sets the VERIFY_*
+# variables and a project name of its own for each run.
+#
+# The bot trusts only the world's certificate authority, sends all HTTPS to the
+# world, and sits on a network with no way out. So it cannot reach the real
+# Discord.
+x-identity: &identity
+  DISCORD_TOKEN: verify-token
+  CHANNEL_ID: "700000000000000001"
+  LASTFM_API_KEY: verify-lastfm-key
+
+services:
+  bot:
+    image: ${VERIFY_BOT_IMAGE:?run this through go run ./cmd/verify}
+    pull_policy: never
+    environment:
+      <<: *identity
+      DATABASE_URL: postgres://postgres:verify@postgres:5432/postgres?sslmode=disable
+      DIGEST_SCHEDULE: ${VERIFY_DIGEST_SCHEDULE:?}
+      HTTPS_PROXY: http://world:3128
+      SSL_CERT_FILE: /verify-ca.pem
+    volumes:
+      - ${VERIFY_CA_DIR:?}/ca.pem:/verify-ca.pem:ro
+    networks: [sealed]
+    restart: "no" # a crash must be seen, not healed
+    depends_on:
+      postgres: {condition: service_healthy}
+      world: {condition: service_healthy}
+
+  world:
+    image: ${VERIFY_WORLD_IMAGE:?}
+    pull_policy: build
+    build:
+      context: .
+      # Copies only what the world is made of, so editing the bot does not
+      # rebuild it.
+      dockerfile_inline: |
+        FROM golang:1.27-alpine3.24 AS build
+        WORKDIR /src
+        COPY go.mod go.sum ./
+        RUN --mount=type=cache,target=/go/pkg/mod go mod download
+        COPY cmd/verify ./cmd/verify
+        COPY internal/fakeworld ./internal/fakeworld
+        RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -o /verify ./cmd/verify
+        FROM alpine:3.24
+        COPY --from=build /verify /verify
+        ENTRYPOINT ["/verify", "world"]
+    environment:
+      <<: *identity
+      CA_DIR: /ca
+      BOT_HEALTHZ: http://bot:8080/healthz
+    volumes:
+      - ${VERIFY_CA_DIR:?}:/ca:ro
+    networks: [sealed, control]
+    ports:
+      - "127.0.0.1::8081" # the control API, on a free port
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "3128"]
+      start_period: 30s
+      start_interval: 250ms
+
+  postgres:
+    image: postgres:17-alpine
+    command: ["postgres", "-c", "fsync=off"] # nothing here outlives the run
+    environment:
+      POSTGRES_PASSWORD: verify
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks: [sealed]
+    healthcheck:
+      # Over TCP, because the image's setup phase answers on the socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      start_period: 60s
+      start_interval: 250ms
+
+networks:
+  sealed:
+    internal: true
+  control:
+
+volumes:
+  postgres-data:

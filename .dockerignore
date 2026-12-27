@@ -7,3 +7,4 @@ credentials
 *.png
 *.html
 README.md
+.verify
