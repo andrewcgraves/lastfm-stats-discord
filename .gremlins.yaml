@@ -1,0 +1,13 @@
+# Mutation testing (make mutate). Gremlins plants small bugs and counts the ones
+# the tests catch.
+unleash:
+  exclude-files:
+    # Pixel geometry. Look at the chart instead: the verify skill saves it.
+    - internal/digest/linechart\.go$
+    # Test support.
+    - internal/(fakeworld|golden|listenstest|pgtest|tracetest)/
+    - cmd/verify/
+  # What survives is mostly equivalent code (a retry that waits d or d+1ns) and
+  # choices about what to log. Raise this when the score rises.
+  threshold:
+    efficacy: 86

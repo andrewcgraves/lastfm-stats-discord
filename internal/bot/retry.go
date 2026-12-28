@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// retryDelayScale scales every retry wait; tests set it to 0.
-var retryDelayScale = 1.0
-
 type retryConfig struct {
 	attempts int // 0 means unlimited
 	initial  time.Duration
@@ -50,7 +47,6 @@ func retry(ctx context.Context, log *slog.Logger, what string, fn func() (retrya
 
 		// ±20% jitter so restarts don't synchronise against Discord.
 		d := wait + time.Duration((rand.Float64()*0.4-0.2)*float64(wait))
-		d = time.Duration(float64(d) * retryDelayScale)
 		log.Warn(what+" failed; retrying", "attempt", attempt, "retry_in", d.Round(time.Millisecond), "err", err)
 		select {
 		case <-ctx.Done():

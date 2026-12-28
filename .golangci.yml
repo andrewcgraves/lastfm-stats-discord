@@ -4,15 +4,59 @@ linters:
   default: standard
   enable:
     - bodyclose
+    - contextcheck
     - depguard
+    - durationcheck
     - errorlint
+    - exhaustive
+    - exhaustruct_v5
+    - forbidigo
+    - nilerr
+    - noctx
+    - nolintlint
+    - rowserrcheck
+    - sqlclosecheck
     - unconvert
+    - unparam
+    - usetesting
   exclusions:
     rules:
       - path: _test\.go
         linters:
           - errcheck
+          - exhaustruct_v5
+          - forbidigo
+          - noctx
+      - path: ^cmd/
+        linters:
+          - forbidigo
+        text: fmt\.Print
   settings:
+    # A switch over an enum names every value, so adding a service or a watchdog
+    # action fails here at each place that has to handle it. A map does too when
+    # it is marked //exhaustive:enforce.
+    exhaustive:
+      check:
+        - switch
+        - mapliteral
+      explicit-exhaustive: true
+    # These structs wire the bot together, and a forgotten field is a nil
+    # pointer at run time. Set every field, including the optional ones.
+    exhaustruct_v5:
+      explicit-mode: true
+      enforce-patterns:
+        - .+/internal/bot\.Options
+        - .+/internal/digest\.Builder
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^http\.(Get|Head|Post|PostForm|DefaultClient)$
+          msg: this client has no timeout, so a stalled server hangs the bot. Build an http.Client with a Timeout.
+        - pattern: ^fmt\.Print(|f|ln)$
+          msg: log through the slog.Logger the type was given, so the line has a level and fields.
+    nolintlint:
+      require-explanation: true
+      require-specific: true
     errcheck:
       exclude-functions:
         - (io.Closer).Close
@@ -21,6 +65,7 @@ linters:
         domain:
           files:
             - "**/internal/listens/**"
+            - "!$test"
           deny:
             - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal
               desc: listens is the shared domain and imports no other package of this module. Move the dependency to the caller.
@@ -71,3 +116,17 @@ linters:
           deny:
             - pkg: github.com/jackc/pgx
               desc: only internal/store talks to the database. Add a method to the store and call that.
+        tracing:
+          files:
+            - "!**/internal/trace/**"
+            - "!**/internal/tracetest/**"
+          deny:
+            - pkg: go.opentelemetry.io
+              desc: use internal/trace. The ready-made instrumentation records request URLs, which hold the Last.fm API key and Discord interaction tokens.
+        verification:
+          files:
+            - "!**/cmd/verify/**"
+            - "!**/internal/fakeworld/**"
+          deny:
+            - pkg: github.com/andrewcgraves/lastfm-stats-discord/internal/fakeworld
+              desc: the fake world stays outside the bot. Fake the service with httptest in a unit test, or add a journey to cmd/verify.

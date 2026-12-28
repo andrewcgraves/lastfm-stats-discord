@@ -28,7 +28,7 @@ Call out what the diff hides, such as a changed default or behavior that moved t
 ## Blast radius
 
 <!-- Say what else the change could break outside the diff. Places to check: other users' embeds,
-the slash commands, the weekly schedule, stored data in DynamoDB, and the digest output.
+the slash commands, the weekly schedule, stored links in Postgres, and the digest output.
 Name the one fact that makes the change safe, and say how you proved it. -->
 
 ## Verification
@@ -36,6 +36,7 @@ Name the one fact that makes the change safe, and say how you proved it. -->
 <!-- Say what you ran and what you saw. "Tests pass" alone is not verification.
 - `make check`: pass or fail.
 - If you changed the digest output, link the golden JSON diff from `make golden`.
+- The journeys from the verify-lastfm-bot skill that cover your change, and what you saw.
 - If you changed a decoder, `Escape`, or `Messages`, say that `make fuzz` passed.
 - If a Discord message looks different, add before and after screenshots from a test server.
 Say what you could not check. Link long logs. Do not paste them. -->

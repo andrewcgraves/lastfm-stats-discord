@@ -12,6 +12,7 @@ var allKeys = []string{
 	"DISCORD_TOKEN", "CHANNEL_ID", "LASTFM_API_KEY", "LISTENBRAINZ_TOKEN", "DATABASE_URL", "SPOTIFY_ID", "SPOTIFY_SECRET",
 	"DIGEST_SCHEDULE", "DIGEST_TIMEZONE", "DIGEST_ACTIVITY_GRAPH", "HEALTH_PORT", "PORT",
 	"WATCHDOG_RECONNECT_AFTER", "WATCHDOG_EXIT_AFTER", "LOG_LEVEL",
+	"OTEL_EXPORTER_OTLP_ENDPOINT",
 }
 
 // setEnv clears every config variable, then applies vals.
@@ -50,6 +51,21 @@ func TestDefaults(t *testing.T) {
 	}
 	if c.LastFMAPIKey != "" || c.ListenBrainzToken != "" {
 		t.Errorf("service credentials should be optional and empty by default: %+v", c)
+	}
+}
+
+func TestTracingFollowsTheStandardVariable(t *testing.T) {
+	for endpoint, want := range map[string]bool{"": false, "http://collector:4318": true} {
+		vals := required()
+		vals["OTEL_EXPORTER_OTLP_ENDPOINT"] = endpoint
+		setEnv(t, vals)
+		c, err := FromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Tracing != want {
+			t.Errorf("endpoint %q: Tracing = %v, want %v", endpoint, c.Tracing, want)
+		}
 	}
 }
 

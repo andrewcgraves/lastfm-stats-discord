@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/zmb3/spotify/v2"
 )
@@ -73,6 +75,33 @@ func TestSpotifyArtistImageCaches(t *testing.T) {
 	if url, _ := s.ArtistImage(context.Background(), "  "); url != "" {
 		t.Fatal("blank names should not be searched")
 	}
+}
+
+type transport func() string
+
+func (f transport) RoundTrip(*http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	rec.WriteString(f())
+	return rec.Result(), nil
+}
+
+func TestSpotifyCacheExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		s := newSpotify(&http.Client{Transport: transport(func() string {
+			calls++
+			return fmt.Sprintf(`{"artists":{"items":[{"name":"Radiohead","images":[{"url":"https://img/%d"}]}]}}`, calls)
+		})})
+		for _, tc := range []struct {
+			wait time.Duration
+			want string
+		}{{0, "https://img/1"}, {cacheTTL - time.Minute, "https://img/1"}, {time.Minute, "https://img/2"}} {
+			time.Sleep(tc.wait)
+			if url, err := s.ArtistImage(t.Context(), "Radiohead"); err != nil || url != tc.want {
+				t.Errorf("after another %s: got %q, %v, want %q", tc.wait, url, err, tc.want)
+			}
+		}
+	})
 }
 
 func TestSpotifyError(t *testing.T) {

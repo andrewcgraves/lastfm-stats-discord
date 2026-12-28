@@ -12,10 +12,11 @@ import (
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/digest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/trace"
 	"github.com/bwmarrin/discordgo"
 )
 
-type commandHandler func(s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger)
+type commandHandler func(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger)
 
 // linkCommand is the slash command that links an account on one service.
 type linkCommand struct {
@@ -63,7 +64,7 @@ func (b *Bot) commandSet() ([]*discordgo.ApplicationCommand, map[string]commandH
 // Interaction tokens are valid for 15 minutes; leave headroom to reply.
 const interactionBudget = 13 * time.Minute
 
-func (b *Bot) handlePing(s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger) {
+func (b *Bot) handlePing(_ context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger) {
 	// discordgo's HeartbeatLatency reads a field it guards with a private
 	// lock, which races with its heartbeat goroutine. Time the reply instead.
 	start := time.Now()
@@ -75,11 +76,11 @@ func (b *Bot) handlePing(s *discordgo.Session, i *discordgo.InteractionCreate, l
 // replacing any earlier link.
 func (b *Bot) linkHandler(service listens.Service) commandHandler {
 	label := service.Label()
-	return func(s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger) {
+	return func(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger) {
 		if !b.deferResponse(s, i, log, false) {
 			return
 		}
-		ctx, cancel := context.WithTimeout(b.ctx, time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
 
 		user := interactionUser(i)
@@ -109,19 +110,21 @@ func (b *Bot) linkHandler(service listens.Service) commandHandler {
 			b.editResponse(s, i, log, fmt.Sprintf("%s isn't responding right now. Please try again in a few minutes.", label))
 			return
 		}
-		name = canonical
-
-		if err := b.store.LinkUser(ctx, store.User{DiscordID: discordID, Service: service, Name: name}); err != nil {
-			log.Error("saving link", "service", service, "user", name, "err", err)
+		account, err := listens.NewAccount(service, canonical)
+		if err == nil {
+			err = b.store.LinkUser(ctx, store.User{DiscordID: discordID, Account: account})
+		}
+		if err != nil {
+			log.Error("saving link", "service", service, "user", canonical, "err", err)
 			b.editResponse(s, i, log, "There was an unexpected error saving your link. Please try again.")
 			return
 		}
-		log.Info("linked account", "service", service, "user", name)
-		b.editResponse(s, i, log, fmt.Sprintf("(<@%d>) :link: (%s)", discordID, digest.Escape(name)))
+		log.Info("linked account", "service", service, "user", canonical)
+		b.editResponse(s, i, log, fmt.Sprintf("(<@%d>) :link: (%s)", discordID, digest.Escape(canonical)))
 	}
 }
 
-func (b *Bot) handleManualTrigger(s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger) {
+func (b *Bot) handleManualTrigger(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger) {
 	if !b.digestMu.TryLock() {
 		b.respond(s, i, log, &discordgo.InteractionResponseData{
 			Content: "A digest is already being generated, hang tight.",
@@ -134,7 +137,7 @@ func (b *Bot) handleManualTrigger(s *discordgo.Session, i *discordgo.Interaction
 	if !b.deferResponse(s, i, log, false) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(b.ctx, interactionBudget)
+	ctx, cancel := context.WithTimeout(ctx, interactionBudget)
 	defer cancel()
 
 	d, err := b.digest.Build(ctx)
@@ -172,26 +175,35 @@ func (b *Bot) handleManualTrigger(s *discordgo.Session, i *discordgo.Interaction
 // It is safe to call from the scheduler: it never panics and logs every failure.
 func (b *Bot) RunScheduledDigest(ctx context.Context) {
 	log := b.log.With("job", "weekly-digest")
+	ctx, end := trace.Start(ctx, "weekly digest")
+	var err error
 	defer func() {
 		if r := recover(); r != nil {
 			log.Error("weekly digest panicked", "panic", r)
+			err = fmt.Errorf("panic: %v", r)
 		}
+		end(err)
 	}()
 
 	b.digestMu.Lock()
 	defer b.digestMu.Unlock()
 
 	log.Info("weekly digest started")
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
 
 	var d *digest.Digest
-	err := retry(ctx, log, "building weekly digest", func() (bool, error) {
+	err = retry(ctx, log, "building weekly digest", func() (bool, error) {
 		var err error
 		d, err = b.digest.Build(ctx)
 		return true, err
 	}, maxAttempts(3), backoffFrom(time.Minute, 5*time.Minute))
 	if err != nil {
+		if parent.Err() != nil {
+			log.Warn("weekly digest abandoned because the bot is stopping")
+			return
+		}
 		log.Error("weekly digest failed", "err", err)
 		notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
@@ -200,7 +212,7 @@ func (b *Bot) RunScheduledDigest(ctx context.Context) {
 			discordgo.WithContext(notifyCtx))
 		return
 	}
-	if err := b.PostDigest(ctx, b.channelID, d); err != nil {
+	if err = b.PostDigest(ctx, b.channelID, d); err != nil {
 		log.Error("posting weekly digest", "err", err)
 		return
 	}
@@ -210,10 +222,12 @@ func (b *Bot) RunScheduledDigest(ctx context.Context) {
 // PostDigest sends d to channelID, retrying each message on failure.
 func (b *Bot) PostDigest(ctx context.Context, channelID string, d *digest.Digest) error {
 	for idx := range d.Messages() {
-		err := retry(ctx, b.log, "posting digest message", func() (bool, error) {
+		err := retry(ctx, b.log, "posting digest message", func() (retryable bool, err error) {
+			ctx, end := trace.Start(ctx, "discord post message", slog.Int("message", idx+1))
+			defer func() { end(err) }()
 			// Rebuild so attachment readers start from the beginning on retries.
 			msg := d.Messages()[idx]
-			_, err := b.s.ChannelMessageSendComplex(channelID, msg, discordgo.WithContext(ctx))
+			_, err = b.s.ChannelMessageSendComplex(channelID, msg, discordgo.WithContext(ctx))
 			var rest *discordgo.RESTError
 			if errors.As(err, &rest) && rest.Response != nil && rest.Response.StatusCode >= 400 && rest.Response.StatusCode < 500 && rest.Response.StatusCode != 429 {
 				return false, err // bad request / missing permissions: retrying won't help

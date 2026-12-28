@@ -70,7 +70,7 @@ func (b *Bot) Watchdog(ctx context.Context, interval, reconnectAfter, exitAfter 
 			case actionExit:
 				fatal(fmt.Errorf("discord connection unhealthy for %s (%s)", now.Sub(w.unhealthySince).Round(time.Second), st.Reason))
 				return
-			default:
+			case actionNone:
 				if wasHealthy && !st.Connected {
 					b.log.Warn("discord connection unhealthy", "reason", st.Reason)
 				} else if !wasHealthy && st.Connected {

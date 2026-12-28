@@ -5,7 +5,9 @@ package listens
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -28,13 +30,41 @@ func (s Service) Label() string {
 	return string(s)
 }
 
-// ProfileURL links to name's public profile on the service.
-func (s Service) ProfileURL(name string) string {
-	switch s {
+// Account is one user's account on one service. NewAccount is the only way to
+// fill one in, so an Account has a known service and a name. The zero Account
+// is not usable.
+type Account struct {
+	service Service
+	name    string
+}
+
+// NewAccount returns the account called name on service. It fails on a service
+// this package does not define and on a blank name.
+func NewAccount(service Service, name string) (Account, error) {
+	switch service {
+	case LastFM, ListenBrainz:
+	default:
+		return Account{}, fmt.Errorf("unknown service %q", service)
+	}
+	if strings.TrimSpace(name) == "" {
+		return Account{}, fmt.Errorf("%s account has no name", service.Label())
+	}
+	return Account{service: service, name: name}, nil
+}
+
+// Service is the service the account is on.
+func (a Account) Service() Service { return a.service }
+
+// Name is the account's username on its service.
+func (a Account) Name() string { return a.name }
+
+// ProfileURL links to the account's public profile.
+func (a Account) ProfileURL() string {
+	switch a.service {
 	case LastFM:
-		return "https://www.last.fm/user/" + url.PathEscape(name)
+		return "https://www.last.fm/user/" + url.PathEscape(a.name)
 	case ListenBrainz:
-		return "https://listenbrainz.org/user/" + url.PathEscape(name) + "/"
+		return "https://listenbrainz.org/user/" + url.PathEscape(a.name) + "/"
 	}
 	return ""
 }

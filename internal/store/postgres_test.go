@@ -4,11 +4,14 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenstest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/pgtest"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/tracetest"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -38,18 +41,18 @@ func TestUsersRoundTrip(t *testing.T) {
 		t.Fatalf("a new database should have no links, got %+v", got)
 	}
 	for _, u := range []User{
-		{DiscordID: 123456789012345678, Service: listens.LastFM, Name: "alice"},
-		{DiscordID: 4, Service: listens.ListenBrainz, Name: "carol"},
-		{DiscordID: 3, Service: listens.LastFM, Name: "bob"},
+		{DiscordID: 123456789012345678, Account: listenstest.Account(listens.LastFM, "alice")},
+		{DiscordID: 4, Account: listenstest.Account(listens.ListenBrainz, "carol")},
+		{DiscordID: 3, Account: listenstest.Account(listens.LastFM, "bob")},
 	} {
 		if err := p.LinkUser(ctx, u); err != nil {
 			t.Fatal(err)
 		}
 	}
 	want := []User{
-		{DiscordID: 3, Service: listens.LastFM, Name: "bob"},
-		{DiscordID: 4, Service: listens.ListenBrainz, Name: "carol"},
-		{DiscordID: 123456789012345678, Service: listens.LastFM, Name: "alice"},
+		{DiscordID: 3, Account: listenstest.Account(listens.LastFM, "bob")},
+		{DiscordID: 4, Account: listenstest.Account(listens.ListenBrainz, "carol")},
+		{DiscordID: 123456789012345678, Account: listenstest.Account(listens.LastFM, "alice")},
 	}
 	if got := users(t, p); !slices.Equal(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
@@ -59,25 +62,29 @@ func TestUsersRoundTrip(t *testing.T) {
 func TestLinkUserReplacesPreviousLink(t *testing.T) {
 	p := open(t, pgtest.URL(t))
 	ctx := context.Background()
-	if err := p.LinkUser(ctx, User{DiscordID: 1, Service: listens.LastFM, Name: "alice"}); err != nil {
+	if err := p.LinkUser(ctx, User{DiscordID: 1, Account: listenstest.Account(listens.LastFM, "alice")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.LinkUser(ctx, User{DiscordID: 1, Service: listens.ListenBrainz, Name: "alice-lb"}); err != nil {
+	if err := p.LinkUser(ctx, User{DiscordID: 1, Account: listenstest.Account(listens.ListenBrainz, "alice-lb")}); err != nil {
 		t.Fatal(err)
 	}
-	want := []User{{DiscordID: 1, Service: listens.ListenBrainz, Name: "alice-lb"}}
+	want := []User{{DiscordID: 1, Account: listenstest.Account(listens.ListenBrainz, "alice-lb")}}
 	if got := users(t, p); !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want only the newest link %+v", got, want)
 	}
 }
 
-func TestLinkUserRejectsUnknownService(t *testing.T) {
-	p := open(t, pgtest.URL(t))
-	if err := p.LinkUser(context.Background(), User{DiscordID: 1, Service: "myspace", Name: "x"}); err == nil {
-		t.Fatal("expected an error")
+// The table accepts a name of only spaces, but nobody can have one.
+func TestUsersSkipsAnUnusableLink(t *testing.T) {
+	url := pgtest.URL(t)
+	p := open(t, url)
+	alice := User{DiscordID: 1, Account: listenstest.Account(listens.LastFM, "alice")}
+	if err := p.LinkUser(t.Context(), alice); err != nil {
+		t.Fatal(err)
 	}
-	if got := users(t, p); len(got) != 0 {
-		t.Fatalf("nothing should be written, got %+v", got)
+	pgtest.Exec(t, url, "INSERT INTO links (discord_id, service, name) VALUES (2, 'lastfm', ' ')")
+	if got := users(t, p); !slices.Equal(got, []User{alice}) {
+		t.Fatalf("got %+v, want only %+v", got, alice)
 	}
 }
 
@@ -85,23 +92,25 @@ func TestImportKeepsExistingLinks(t *testing.T) {
 	p := open(t, pgtest.URL(t))
 	ctx := context.Background()
 	// Linked in the new database before the import ran.
-	if err := p.LinkUser(ctx, User{DiscordID: 1, Service: listens.ListenBrainz, Name: "new"}); err != nil {
+	if err := p.LinkUser(ctx, User{DiscordID: 1, Account: listenstest.Account(listens.ListenBrainz, "new")}); err != nil {
 		t.Fatal(err)
 	}
 	exported := []User{
-		{DiscordID: 1, Service: listens.LastFM, Name: "old"},
-		{DiscordID: 2, Service: listens.LastFM, Name: "bob"},
+		{DiscordID: 1, Account: listenstest.Account(listens.LastFM, "old")},
+		{DiscordID: 2, Account: listenstest.Account(listens.LastFM, "bob")},
+		{DiscordID: 5, Account: listenstest.Account(listens.ListenBrainz, "eve")},
 	}
 	added, err := p.Import(ctx, exported)
-	if err != nil || added != 1 {
-		t.Fatalf("Import added %d, %v; want 1 (user 1 is already linked)", added, err)
+	if err != nil || added != 2 {
+		t.Fatalf("Import added %d, %v; want 2 (user 1 is already linked)", added, err)
 	}
 	if added, err := p.Import(ctx, exported); err != nil || added != 0 {
 		t.Fatalf("a second import added %d, %v; want 0", added, err)
 	}
 	want := []User{
-		{DiscordID: 1, Service: listens.ListenBrainz, Name: "new"},
-		{DiscordID: 2, Service: listens.LastFM, Name: "bob"},
+		{DiscordID: 1, Account: listenstest.Account(listens.ListenBrainz, "new")},
+		{DiscordID: 2, Account: listenstest.Account(listens.LastFM, "bob")},
+		{DiscordID: 5, Account: listenstest.Account(listens.ListenBrainz, "eve")},
 	}
 	if got := users(t, p); !slices.Equal(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
@@ -125,7 +134,7 @@ func TestTableCreatedOnceDatabaseIsUsable(t *testing.T) {
 	schema := pgtest.Unused(t, base)
 	p := open(t, pgtest.WithSearchPath(t, base, schema))
 	ctx := context.Background()
-	u := User{DiscordID: 1, Service: listens.LastFM, Name: "alice"}
+	u := User{DiscordID: 1, Account: listenstest.Account(listens.LastFM, "alice")}
 	if err := p.LinkUser(ctx, u); err == nil {
 		t.Fatal("expected an error while the database is unusable")
 	}
@@ -140,10 +149,17 @@ func TestTableCreatedOnceDatabaseIsUsable(t *testing.T) {
 }
 
 func TestOpenDoesNotNeedTheDatabase(t *testing.T) {
+	spans := tracetest.Record(t)
 	p := open(t, "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := p.Ping(ctx); err == nil {
 		t.Fatal("Ping should fail when nothing is listening")
+	}
+	if _, err := p.Users(ctx); err == nil {
+		t.Fatal("Users should fail when nothing is listening")
+	}
+	if got := spans(); len(got) != 1 || !strings.HasPrefix(got[0], "store users !creating links table: ") {
+		t.Errorf("spans = %q, want one failed read", got)
 	}
 }

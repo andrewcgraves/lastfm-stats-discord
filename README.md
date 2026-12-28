@@ -60,6 +60,7 @@ set in the environment win over the file.
 | `HEALTH_PORT` | | `8080` (or `PORT`) | Port for `GET /healthz`. `off` disables it. |
 | `WATCHDOG_RECONNECT_AFTER` | | `5m` | Force a fresh gateway connection after the connection has been unhealthy this long. |
 | `WATCHDOG_EXIT_AFTER` | | `30m` | Exit (for a supervisor restart) after the connection has been unhealthy this long. `0` disables. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | | | Send traces to this OpenTelemetry collector over HTTP, e.g. `http://collector:4318`. Without it, tracing is off. See [Tracing](#tracing). |
 | `LOG_LEVEL` | | `info` | `debug`, `info`, `warn` or `error`. |
 
 `TABLE_NAME`, `AWS_REGION`, `LASTFM_API_SECRET` and `BACKBLAZE_*` are no
@@ -88,24 +89,35 @@ attached to the Discord message directly, so Backblaze isn't needed.
   embeds / 6000 characters. Slash commands acknowledge within Discord's
   3-second window and send their result afterwards.
 
+## Tracing
+
+A trace shows what one digest or command did: each member, each Last.fm or
+ListenBrainz request and its retries, each database call and each Discord
+message, with timings and errors. The other standard `OTEL_EXPORTER_OTLP_*`
+variables (such as `OTEL_EXPORTER_OTLP_HEADERS` for a hosted service's API key)
+and `OTEL_SERVICE_NAME` work too. Only the HTTP protocol is supported, not gRPC.
+
+Spans never hold request URLs, because those contain the Last.fm API key and
+Discord's interaction tokens. Error text can contain a member's username.
+
 ## Development
 
 ```sh
-make check          # gofmt, vet, lint, dead code, and tests. CI runs the same target
-make golden         # rewrite the digest golden files after an intended output change
+make check          # everything that must pass before a push. CI runs the same target
+make golden         # rewrite the golden files after an intended output change
 make fuzz           # run every fuzz target for 10s each (FUZZTIME=1m for longer)
+make mutate         # plant small bugs and list the ones no test catches
+make mutate-diff    # the same, for the lines that differ from origin/main
+make verify         # run the real image through every journey against fake services
 go run .            # reads .env in the working directory too
 ```
 
-Tool versions are pinned in the `Makefile`. `.golangci.yml` holds the lint rules,
-including which package may import which. `AGENTS.md` lists what each check enforces.
+You need Go and Docker. Tool versions are pinned in the `Makefile`.
+`.golangci.yml` holds the lint rules, including which package may import which.
+`AGENTS.md` lists what each check enforces.
 
-The store tests need a Postgres and skip without one. CI provides one. Locally:
-
-```sh
-docker run -d --rm --name pg-test -e POSTGRES_PASSWORD=pg -p 55432:5432 postgres:17-alpine
-TEST_DATABASE_URL='postgres://postgres:pg@localhost:55432/postgres?sslmode=disable' make check
-```
+The store tests get a throwaway Postgres from `scripts/with-postgres.sh`. Set
+`TEST_DATABASE_URL` to use your own instead.
 
 ### Testing in your own server with Docker
 
@@ -133,6 +145,10 @@ Code layout:
 - `internal/artwork`: Spotify artist-image lookup
 - `internal/store`: Postgres account links, and the reader for the old DynamoDB export
 - `internal/config`: environment configuration
+- `internal/redact`: keeps the secrets in request URLs out of logs and traces
+- `internal/trace`: OpenTelemetry spans
+- `cmd/verify`, `internal/fakeworld`: run the real image against a fake Discord and fake listening services
+- `internal/golden`, `internal/listenstest`, `internal/pgtest`, `internal/tracetest`: test support
 
 ## Moving from DynamoDB
 

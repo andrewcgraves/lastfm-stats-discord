@@ -4,6 +4,7 @@ package digest
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -16,6 +17,7 @@ import (
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/artwork"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/trace"
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -27,6 +29,7 @@ const (
 	errorColor     = 0x808080
 )
 
+//exhaustive:enforce
 var serviceColor = map[listens.Service]int{
 	listens.LastFM:       0xD51007,
 	listens.ListenBrainz: 0xEB743B,
@@ -74,13 +77,16 @@ type userListens struct {
 // Build creates the digest for every linked user. A failure for one user is
 // reported inside that user's embed rather than aborting the whole digest; an
 // error is returned only when nothing useful can be produced.
-func (b *Builder) Build(ctx context.Context) (*Digest, error) {
+func (b *Builder) Build(ctx context.Context) (_ *Digest, err error) {
+	ctx, end := trace.Start(ctx, "digest build")
+	defer func() { end(err) }()
+
 	users, err := b.Users.Users(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("listing linked users: %w", err)
 	}
 	sort.SliceStable(users, func(i, j int) bool {
-		return strings.ToLower(users[i].Name) < strings.ToLower(users[j].Name)
+		return strings.ToLower(users[i].Name()) < strings.ToLower(users[j].Name())
 	})
 
 	now := time.Now()
@@ -118,7 +124,7 @@ func (b *Builder) Build(ctx context.Context) (*Digest, error) {
 		if ok {
 			fetched = append(fetched, userListens{u, ls})
 		} else {
-			failed = append(failed, u.Name)
+			failed = append(failed, u.Name())
 		}
 	}
 
@@ -146,7 +152,10 @@ func (b *Builder) emptyText() string {
 // the ones since weekStart. ok reports whether the listens were fetched; on
 // failure the embed says so.
 func (b *Builder) userSection(ctx context.Context, u store.User, from, weekStart, to time.Time) (embed *discordgo.MessageEmbed, ls []listens.Listen, ok bool) {
-	log := b.Log.With("service", u.Service, "user", u.Name, "discord_id", u.DiscordID)
+	log := b.Log.With("service", u.Service(), "user", u.Name(), "discord_id", u.DiscordID)
+	ctx, end := trace.Start(ctx, "digest user", slog.String("service", string(u.Service())))
+	var err error
+	defer func() { end(err, slog.Int("listens", len(ls))) }()
 	ctx, cancel := context.WithTimeout(ctx, perUserTimeout)
 	defer cancel()
 
@@ -154,15 +163,17 @@ func (b *Builder) userSection(ctx context.Context, u store.User, from, weekStart
 		if r := recover(); r != nil {
 			log.Error("panic while building user digest", "panic", r, "stack", string(debug.Stack()))
 			embed, ls, ok = errorEmbed(u), nil, false
+			err = fmt.Errorf("panic: %v", r)
 		}
 	}()
 
-	src, configured := b.Sources[u.Service]
+	src, configured := b.Sources[u.Service()]
 	if !configured {
-		log.Warn("user is linked to a service that is not configured")
+		err = errors.New("user is linked to a service that is not configured")
+		log.Warn(err.Error())
 		return errorEmbed(u), nil, false
 	}
-	ls, err := src.Listens(ctx, u.Name, from, to)
+	ls, err = src.Listens(ctx, u.Name(), from, to)
 	if err != nil {
 		log.Error("fetching listens", "err", err)
 		return errorEmbed(u), nil, false
@@ -173,9 +184,9 @@ func (b *Builder) userSection(ctx context.Context, u store.User, from, weekStart
 
 func (b *Builder) userEmbed(ctx context.Context, log *slog.Logger, u store.User, ls []listens.Listen) *discordgo.MessageEmbed {
 	embed := &discordgo.MessageEmbed{
-		Title: truncate(fmt.Sprintf("%s's plays: %d", u.Name, len(ls)), 256),
-		URL:   u.Service.ProfileURL(u.Name),
-		Color: serviceColor[u.Service],
+		Title: truncate(fmt.Sprintf("%s's plays: %d", u.Name(), len(ls)), 256),
+		URL:   u.ProfileURL(),
+		Color: serviceColor[u.Service()],
 	}
 	if len(ls) == 0 {
 		embed.Description = fmt.Sprintf("**<@%d> listened to nothing this week...**", u.DiscordID)
@@ -249,9 +260,9 @@ func top(ls []listens.Listen, n int, key func(listens.Listen) entry) []tally {
 
 func errorEmbed(u store.User) *discordgo.MessageEmbed {
 	return &discordgo.MessageEmbed{
-		Title:       truncate(u.Name, 256),
-		URL:         u.Service.ProfileURL(u.Name),
-		Description: fmt.Sprintf("Couldn't load <@%d>'s stats from %s this time. :warning:", u.DiscordID, u.Service.Label()),
+		Title:       truncate(u.Name(), 256),
+		URL:         u.ProfileURL(),
+		Description: fmt.Sprintf("Couldn't load <@%d>'s stats from %s this time. :warning:", u.DiscordID, u.Service().Label()),
 		Color:       errorColor,
 	}
 }

@@ -8,19 +8,6 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # The store tests need a real Postgres; without one they skip.
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - uses: actions/checkout@v7
 
@@ -28,19 +15,55 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Check
-        env:
-          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
-        run: make check
+      - run: make check
 
-  # Pull requests build the image to prove it still builds. Only main pushes it.
+  mutate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - run: make mutate
+
+  # The image is verified before anything is published. Only main publishes it.
   build:
-    needs: test
+    needs: [test, mutate]
     runs-on: ubuntu-latest
     env:
       PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      IMAGE: andrewcgraves/lastfm-bot
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          build-args: VERSION=${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}
+
+      - name: Verify the image
+        run: go run ./cmd/verify all -image "$IMAGE:$GITHUB_SHA"
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-evidence
+          path: .verify
+          include-hidden-files: true
 
       - name: Log in to Docker Hub
         if: env.PUBLISH == 'true'
@@ -49,14 +72,8 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
 
-      - uses: docker/setup-buildx-action@v4
-
-      - name: Build and push
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: ${{ env.PUBLISH == 'true' }}
-          build-args: VERSION=${{ github.sha }}
-          tags: |
-            andrewcgraves/lastfm-bot:latest
-            andrewcgraves/lastfm-bot:${{ github.sha }}
+      - name: Push the verified image
+        if: env.PUBLISH == 'true'
+        run: |
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:latest"
