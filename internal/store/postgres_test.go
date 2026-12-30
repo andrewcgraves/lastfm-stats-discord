@@ -228,7 +228,7 @@ func TestOpenDoesNotNeedTheDatabase(t *testing.T) {
 	if _, err := p.Users(ctx); err == nil {
 		t.Fatal("Users should fail when nothing is listening")
 	}
-	if got := spans(); len(got) != 1 || !strings.HasPrefix(got[0], "store users !creating links table: ") {
+	if got := spans(); len(got) != 1 || !strings.HasPrefix(got[0], "store users !creating tables: ") {
 		t.Errorf("spans = %q, want one failed read", got)
 	}
 }
