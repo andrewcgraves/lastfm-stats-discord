@@ -5,18 +5,19 @@ package store
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/trace"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// User links a Discord account to one account on one listening service.
+// User links a Discord account to one listening account.
 type User struct {
 	DiscordID int64
-	Service   listens.Service
-	Name      string
+	listens.Account
 }
 
 // Feed is a kind of message the bot posts on its own.
@@ -92,16 +93,15 @@ func (p *Postgres) Ping(ctx context.Context) error {
 
 // LinkUser creates or replaces the link for u.DiscordID, so linking another
 // service drops the previous one.
-func (p *Postgres) LinkUser(ctx context.Context, u User) error {
-	if err := checkService(u.Service); err != nil {
-		return err
-	}
+func (p *Postgres) LinkUser(ctx context.Context, u User) (err error) {
+	ctx, end := trace.Start(ctx, "store link user")
+	defer func() { end(err) }()
 	if err := p.ensureSchema(ctx); err != nil {
 		return err
 	}
-	_, err := p.pool.Exec(ctx, `INSERT INTO links (discord_id, service, name) VALUES ($1, $2, $3)
+	_, err = p.pool.Exec(ctx, `INSERT INTO links (discord_id, service, name) VALUES ($1, $2, $3)
 		ON CONFLICT (discord_id) DO UPDATE SET service = excluded.service, name = excluded.name, linked_at = now()`,
-		u.DiscordID, u.Service, u.Name)
+		u.DiscordID, u.Service(), u.Name())
 	if err != nil {
 		return fmt.Errorf("saving link for %d: %w", u.DiscordID, err)
 	}
@@ -109,7 +109,9 @@ func (p *Postgres) LinkUser(ctx context.Context, u User) error {
 }
 
 // Users returns every linked account, ordered by Discord ID.
-func (p *Postgres) Users(ctx context.Context) ([]User, error) {
+func (p *Postgres) Users(ctx context.Context) (users []User, err error) {
+	ctx, end := trace.Start(ctx, "store users")
+	defer func() { end(err) }()
 	if err := p.ensureSchema(ctx); err != nil {
 		return nil, err
 	}
@@ -117,7 +119,22 @@ func (p *Postgres) Users(ctx context.Context) ([]User, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading links: %w", err)
 	}
-	users, err := pgx.CollectRows(rows, pgx.RowToStructByPos[User])
+	var (
+		id      int64
+		service listens.Service
+		name    string
+	)
+	_, err = pgx.ForEachRow(rows, []any{&id, &service, &name}, func() error {
+		// Only a hand-edited table holds such a row. The other members still
+		// get their digest.
+		account, err := listens.NewAccount(service, name)
+		if err != nil {
+			slog.WarnContext(ctx, "skipping an unusable link", "discord_id", id, "err", err)
+			return nil
+		}
+		users = append(users, User{DiscordID: id, Account: account})
+		return nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("reading links: %w", err)
 	}
@@ -126,11 +143,13 @@ func (p *Postgres) Users(ctx context.Context) ([]User, error) {
 
 // SetChannel makes channelID the channel feed is posted to, replacing any
 // earlier choice.
-func (p *Postgres) SetChannel(ctx context.Context, feed Feed, channelID string) error {
+func (p *Postgres) SetChannel(ctx context.Context, feed Feed, channelID string) (err error) {
+	ctx, end := trace.Start(ctx, "store set channel")
+	defer func() { end(err) }()
 	if err := p.ensureSchema(ctx); err != nil {
 		return err
 	}
-	_, err := p.pool.Exec(ctx, `INSERT INTO feed_channels (feed, channel_id) VALUES ($1, $2)
+	_, err = p.pool.Exec(ctx, `INSERT INTO feed_channels (feed, channel_id) VALUES ($1, $2)
 		ON CONFLICT (feed) DO UPDATE SET channel_id = excluded.channel_id`, feed, channelID)
 	if err != nil {
 		return fmt.Errorf("saving channel for %s: %w", feed, err)
@@ -139,7 +158,9 @@ func (p *Postgres) SetChannel(ctx context.Context, feed Feed, channelID string) 
 }
 
 // Channels returns the channel of every feed that has been given one.
-func (p *Postgres) Channels(ctx context.Context) (map[Feed]string, error) {
+func (p *Postgres) Channels(ctx context.Context) (channels map[Feed]string, err error) {
+	ctx, end := trace.Start(ctx, "store channels")
+	defer func() { end(err) }()
 	if err := p.ensureSchema(ctx); err != nil {
 		return nil, err
 	}
@@ -147,7 +168,7 @@ func (p *Postgres) Channels(ctx context.Context) (map[Feed]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading channels: %w", err)
 	}
-	channels := map[Feed]string{}
+	channels = map[Feed]string{}
 	var feed Feed
 	var channelID string
 	_, err = pgx.ForEachRow(rows, []any{&feed, &channelID}, func() error {
@@ -165,11 +186,6 @@ func (p *Postgres) Channels(ctx context.Context) (map[Feed]string, error) {
 // made after the export, so it is kept, and running the same import again
 // adds nothing.
 func (p *Postgres) Import(ctx context.Context, users []User) (added int, err error) {
-	for _, u := range users {
-		if err := checkService(u.Service); err != nil {
-			return 0, err
-		}
-	}
 	if err := p.ensureSchema(ctx); err != nil {
 		return 0, err
 	}
@@ -180,7 +196,7 @@ func (p *Postgres) Import(ctx context.Context, users []User) (added int, err err
 	defer tx.Rollback(ctx) //nolint:errcheck // a no-op after Commit
 	for _, u := range users {
 		tag, err := tx.Exec(ctx, `INSERT INTO links (discord_id, service, name) VALUES ($1, $2, $3)
-			ON CONFLICT (discord_id) DO NOTHING`, u.DiscordID, u.Service, u.Name)
+			ON CONFLICT (discord_id) DO NOTHING`, u.DiscordID, u.Service(), u.Name())
 		if err != nil {
 			return 0, fmt.Errorf("importing link for %d: %w", u.DiscordID, err)
 		}
@@ -190,12 +206,4 @@ func (p *Postgres) Import(ctx context.Context, users []User) (added int, err err
 		return 0, err
 	}
 	return added, nil
-}
-
-func checkService(s listens.Service) error {
-	switch s {
-	case listens.LastFM, listens.ListenBrainz:
-		return nil
-	}
-	return fmt.Errorf("unknown service %q", s)
 }

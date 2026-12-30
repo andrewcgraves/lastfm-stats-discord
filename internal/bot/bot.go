@@ -16,6 +16,7 @@ import (
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/digest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/trace"
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -161,31 +162,28 @@ type Status struct {
 // Healthy reports whether the gateway connection is up and heartbeating.
 // It never blocks for long, even if the session is wedged.
 func (b *Bot) Healthy() Status {
-	ch := make(chan Status, 1)
-	go func() {
-		b.s.RLock()
-		ready := b.s.DataReady
-		ack := b.s.LastHeartbeatAck
-		b.s.RUnlock()
-
-		// LastHeartbeatSent is guarded by a lock discordgo keeps private, so it
-		// cannot be read safely here.
-		st := Status{Connected: ready, LastHeartbeatAck: ack}
-		switch {
-		case !ready:
-			st.Reason = "gateway not connected"
-		case time.Since(ack) > heartbeatStaleAfter:
-			st.Connected = false
-			st.Reason = fmt.Sprintf("no heartbeat ACK for %s", time.Since(ack).Round(time.Second))
+	// discordgo holds this lock for as long as it is connecting. Poll for it,
+	// because waiting on it would leave a goroutine behind on every check.
+	for deadline := time.Now().Add(10 * time.Second); !b.s.TryRLock(); time.Sleep(20 * time.Millisecond) {
+		if !time.Now().Before(deadline) {
+			return Status{Reason: "discord session is locked (stuck connecting?)"}
 		}
-		ch <- st
-	}()
-	select {
-	case st := <-ch:
-		return st
-	case <-time.After(10 * time.Second):
-		return Status{Reason: "discord session is locked (stuck connecting?)"}
 	}
+	ready := b.s.DataReady
+	ack := b.s.LastHeartbeatAck
+	b.s.RUnlock()
+
+	// LastHeartbeatSent is guarded by a lock discordgo keeps private, so it
+	// cannot be read safely here.
+	st := Status{Connected: ready, LastHeartbeatAck: ack}
+	switch {
+	case !ready:
+		st.Reason = "gateway not connected"
+	case time.Since(ack) > heartbeatStaleAfter:
+		st.Connected = false
+		st.Reason = fmt.Sprintf("no heartbeat ACK for %s", time.Since(ack).Round(time.Second))
+	}
+	return st
 }
 
 // forceReconnect tears the gateway connection down and opens a new one. It is
@@ -285,14 +283,18 @@ func (b *Bot) onInteraction(s *discordgo.Session, i *discordgo.InteractionCreate
 		return
 	}
 	log := b.log.With("command", name, "user", interactionUser(i).ID, "guild", i.GuildID)
+	ctx, end := trace.Start(b.ctx, "command "+name)
+	var err error
+	defer func() { end(err) }()
 	defer func() {
 		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
 			log.Error("command panicked", "panic", r, "stack", string(debug.Stack()))
 			b.respondError(s, i, "Something went wrong running that command.")
 		}
 	}()
 	start := time.Now()
-	h(s, i, log)
+	h(ctx, s, i, log)
 	log.Info("handled command", "took", time.Since(start).Round(time.Millisecond))
 }
 

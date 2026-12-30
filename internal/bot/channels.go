@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/trace"
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -74,11 +75,11 @@ func channelsCommand() *discordgo.ApplicationCommand {
 	}
 }
 
-func (b *Bot) handleChannels(s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger) {
+func (b *Bot) handleChannels(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, log *slog.Logger) {
 	if !b.deferResponse(s, i, log, true) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(b.ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	b.editResponse(s, i, log, b.channelsReply(ctx, s, i, log))
 }
@@ -111,10 +112,12 @@ func (b *Bot) channelsReply(ctx context.Context, s *discordgo.Session, i *discor
 
 // homeGuild returns the server the default channel belongs to.
 func (b *Bot) homeGuild(ctx context.Context, s *discordgo.Session) (string, error) {
-	ch, err := s.State.Channel(b.channelID)
-	if err != nil {
-		ch, err = s.Channel(b.channelID, discordgo.WithContext(ctx))
+	if ch, err := s.State.Channel(b.channelID); err == nil {
+		return ch.GuildID, nil
 	}
+	ctx, end := trace.Start(ctx, "discord get channel")
+	ch, err := s.Channel(b.channelID, discordgo.WithContext(ctx))
+	end(err)
 	if err != nil {
 		return "", err
 	}
@@ -141,7 +144,7 @@ func (b *Bot) showChannels(ctx context.Context, log *slog.Logger) string {
 func (b *Bot) setChannel(ctx context.Context, s *discordgo.Session, log *slog.Logger, feed store.Feed, channelID string) string {
 	// Find out now rather than when the next scheduled post fails. discordgo
 	// already counts Administrator as having every permission.
-	perms, err := s.UserChannelPermissions(s.State.User.ID, channelID, discordgo.WithContext(ctx))
+	perms, err := botPermissions(ctx, s, channelID)
 	if err != nil {
 		log.Error("checking channel permissions", "channel", channelID, "err", err)
 		// Discord refuses the lookup itself when the bot cannot see the channel.
@@ -163,6 +166,14 @@ func (b *Bot) setChannel(ctx context.Context, s *discordgo.Session, log *slog.Lo
 	}
 	log.Info("channel set", "feed", feed, "channel", channelID)
 	return fmt.Sprintf("%s: now posted in <#%s>.", feedLabel(feed), channelID)
+}
+
+// botPermissions returns what the bot may do in a channel. It asks Discord only
+// for what the gateway has not already said.
+func botPermissions(ctx context.Context, s *discordgo.Session, channelID string) (perms int64, err error) {
+	ctx, end := trace.Start(ctx, "discord channel permissions")
+	defer func() { end(err) }()
+	return s.UserChannelPermissions(s.State.User.ID, channelID, discordgo.WithContext(ctx))
 }
 
 func feedLabel(feed store.Feed) string {

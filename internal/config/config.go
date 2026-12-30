@@ -51,6 +51,10 @@ type Config struct {
 	// process exits so its supervisor can restart it. Zero disables exiting.
 	WatchdogExitAfter time.Duration
 
+	// Tracing sends OpenTelemetry spans to the collector that the standard
+	// OTEL_EXPORTER_OTLP_* variables describe.
+	Tracing bool
+
 	LogLevel slog.Level
 }
 
@@ -93,6 +97,8 @@ func FromEnv() (*Config, error) {
 
 		LastFMAPIKey:      strings.TrimSpace(os.Getenv("LASTFM_API_KEY")),
 		ListenBrainzToken: strings.TrimSpace(os.Getenv("LISTENBRAINZ_TOKEN")),
+
+		Tracing: strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")) != "",
 	}
 
 	if _, err := cron.ParseStandard(c.DigestSchedule); err != nil {

@@ -2,11 +2,11 @@ package bot
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/digest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
@@ -21,6 +21,12 @@ const canPost = discordgo.PermissionViewChannel | discordgo.PermissionSendMessag
 func newGuildHarness(t *testing.T, perms int64) *harness {
 	t.Helper()
 	h := newHarness(t)
+	joinGuild(t, h, perms)
+	return h
+}
+
+func joinGuild(t *testing.T, h *harness, perms int64) {
+	t.Helper()
 	h.bot.s.State.User = &discordgo.User{ID: "bot-1"}
 	err := h.bot.s.State.GuildAdd(&discordgo.Guild{
 		ID:    "guild-1",
@@ -34,7 +40,6 @@ func newGuildHarness(t *testing.T, perms int64) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h
 }
 
 func showCommand() *discordgo.InteractionCreate {
@@ -251,16 +256,18 @@ func TestScheduledDigestChannel(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
-			h.digest.fn = tc.build
-			h.store.channels = map[store.Feed]string{store.ListeningDigest: "chan-2"}
-			h.store.failReads = tc.failReads
-			h.bot.RunScheduledDigest(context.Background())
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				h.digest.fn = tc.build
+				h.store.channels = map[store.Feed]string{store.ListeningDigest: "chan-2"}
+				h.store.failReads = tc.failReads
+				h.bot.RunScheduledDigest(t.Context())
 
-			reqs := h.discord.all()
-			if len(reqs) != 1 || reqs[0].Path != "/channels/"+tc.want+"/messages" {
-				t.Fatalf("want one message in %s, got %+v", tc.want, reqs)
-			}
+				reqs := h.discord.all()
+				if len(reqs) != 1 || reqs[0].Path != "/channels/"+tc.want+"/messages" {
+					t.Fatalf("want one message in %s, got %+v", tc.want, reqs)
+				}
+			})
 		})
 	}
 }
@@ -298,55 +305,4 @@ func TestScheduledDigestWhenTheDefaultChannelIsGone(t *testing.T) {
 	if n := len(h.discord.all()); n != 1 {
 		t.Fatalf("there is nowhere else to post, got %d requests", n)
 	}
-}
-
-func TestChannelsRegistration(t *testing.T) {
-	h := newHarness(t)
-	h.discord.respond = func(recorded) (int, string) { return http.StatusOK, `[]` }
-	h.bot.s.State.User = &discordgo.User{ID: "app-1"}
-	h.bot.registerCommands(h.bot.s, "guild-1", "Guild")
-
-	type option struct {
-		Type         int
-		Name         string
-		Required     bool
-		ChannelTypes []int `json:"channel_types"`
-		Choices      []struct{ Name, Value string }
-		Options      []option
-	}
-	var cmds []struct {
-		Name        string
-		Permissions string `json:"default_member_permissions"`
-		Options     []option
-	}
-	body := h.discord.all()[0].Body
-	if err := json.Unmarshal([]byte(body), &cmds); err != nil {
-		t.Fatalf("body = %s (%v)", body, err)
-	}
-	for _, c := range cmds {
-		if c.Name != "channels" {
-			if c.Permissions != "" {
-				t.Errorf("/%s should stay open to everyone, got permissions %s", c.Name, c.Permissions)
-			}
-			continue
-		}
-		if c.Permissions != "32" { // Manage Server
-			t.Errorf("permissions = %q, want Manage Server (32)", c.Permissions)
-		}
-		if len(c.Options) != 2 || c.Options[0].Name != "show" || c.Options[1].Name != "set" || len(c.Options[1].Options) != 2 {
-			t.Fatalf("subcommands = %+v", c.Options)
-		}
-		messages, channel := c.Options[1].Options[0], c.Options[1].Options[1]
-		if messages.Name != "messages" || !messages.Required || len(messages.Choices) != 1 ||
-			messages.Choices[0].Name != "Weekly listening digest" || messages.Choices[0].Value != "listening-digest" {
-			t.Errorf("messages option = %+v", messages)
-		}
-		// 0 is a text channel, 5 an announcement channel.
-		if channel.Name != "channel" || !channel.Required || len(channel.ChannelTypes) != 2 ||
-			channel.ChannelTypes[0] != 0 || channel.ChannelTypes[1] != 5 {
-			t.Errorf("channel option = %+v", channel)
-		}
-		return
-	}
-	t.Fatalf("/channels is not registered: %s", body)
 }

@@ -1,0 +1,292 @@
+{
+  "channels set": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null,
+          "flags": 64
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "Weekly listening digest: now posted in \u003c#chan-2\u003e."
+      }
+    }
+  ],
+  "channels set without permission": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null,
+          "flags": 64
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "I can't post in \u003c#chan-2\u003e, so nothing was changed. I'm missing these permissions there: Send Messages, Embed Links, Attach Files."
+      }
+    }
+  ],
+  "channels show": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null,
+          "flags": 64
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "Weekly listening digest: \u003c#chan-1\u003e (default)"
+      }
+    }
+  ],
+  "link": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "(\u003c@555\u003e) :link: (Al\\_Ice)"
+      }
+    }
+  ],
+  "link blank name": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "Please give me your Last.fm username."
+      }
+    }
+  ],
+  "link database down": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "There was an unexpected error saving your link. Please try again."
+      }
+    }
+  ],
+  "link no option": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "Please give me your Last.fm username."
+      }
+    }
+  ],
+  "link not found": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "I couldn't find a ListenBrainz user called `al_ice`. Check the spelling and try again."
+      }
+    }
+  ],
+  "link service down": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "ListenBrainz isn't responding right now. Please try again in a few minutes."
+      }
+    }
+  ],
+  "manual trigger": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "embeds": [
+          {
+            "title": "user",
+            "description": "stats"
+          }
+        ]
+      }
+    }
+  ],
+  "manual trigger crashed": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null
+        }
+      }
+    },
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 4,
+        "data": {
+          "tts": false,
+          "content": "Something went wrong running that command.",
+          "components": null,
+          "embeds": null,
+          "flags": 64
+        }
+      }
+    }
+  ],
+  "manual trigger failed": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "I couldn't build the digest right now. Please try again in a few minutes."
+      }
+    }
+  ],
+  "manual trigger while busy": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 4,
+        "data": {
+          "tts": false,
+          "content": "A digest is already being generated, hang tight.",
+          "components": null,
+          "embeds": null,
+          "flags": 64
+        }
+      }
+    }
+  ],
+  "ping": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 4,
+        "data": {
+          "tts": false,
+          "content": "Pong...",
+          "components": null,
+          "embeds": null
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "Pong... (round trip 0s)"
+      }
+    }
+  ]
+}

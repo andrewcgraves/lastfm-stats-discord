@@ -9,12 +9,15 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/tracetest"
 )
 
 // newTestClient points a client at handler with rate limiting off and every
@@ -222,6 +225,26 @@ func TestRateLimitWaitIsBounded(t *testing.T) {
 	}
 }
 
+func TestUnusableResetHeaderFallsBackToBackoff(t *testing.T) {
+	for _, header := range []string{"", "0", "-3", "soon"} {
+		var calls atomic.Int32
+		c, slept := newTestClient(t, "", func(w http.ResponseWriter, _ *http.Request) {
+			if calls.Add(1) == 1 {
+				w.Header().Set("X-RateLimit-Reset-In", header)
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			fmt.Fprint(w, `{"payload":{"count":1}}`)
+		})
+		if _, err := c.Lookup(context.Background(), "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if len(*slept) != 1 || (*slept)[0] != 2*time.Second {
+			t.Errorf("header %q: waited %v, want [2s]", header, *slept)
+		}
+	}
+}
+
 func TestRetriesTransientFailures(t *testing.T) {
 	failures := []func(w http.ResponseWriter){
 		func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) },
@@ -314,23 +337,87 @@ func TestRateLimitSpacesRequests(t *testing.T) {
 	}
 }
 
-func TestRequestTimeout(t *testing.T) {
-	block := make(chan struct{})
-	c, _ := newTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-block:
-		case <-r.Context().Done():
+// New's own pacing and backoff, on a fake clock.
+func TestProductionPacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var status []int // status of each request in turn; 200 when used up
+		c := New("")
+		c.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if len(status) > 0 {
+				w.WriteHeader(status[0])
+				status = status[1:]
+			}
+			fmt.Fprint(w, `{"payload":{"count":1}}`)
+		})}
+		timed := func() (time.Duration, error) {
+			start := time.Now()
+			_, err := c.Lookup(t.Context(), "alice")
+			return time.Since(start), err
+		}
+
+		if took, err := timed(); took != 0 || err != nil {
+			t.Errorf("the first request took %s (%v), want no wait", took, err)
+		}
+		if took, err := timed(); took != time.Second || err != nil {
+			t.Errorf("the next request took %s (%v), want 1s", took, err)
+		}
+		status = []int{500, 429, 503}
+		if took, err := timed(); took != 15*time.Second || err != nil {
+			t.Errorf("three failures took %s (%v), want a gap of 1s and waits of 2s, 4s and 8s", took, err)
 		}
 	})
-	defer close(block)
-	c.http.Timeout = 50 * time.Millisecond
-	start := time.Now()
-	if _, err := c.Lookup(context.Background(), "alice"); err == nil {
-		t.Fatal("expected a timeout error")
+}
+
+func TestListensStopsAtThePageLimit(t *testing.T) {
+	var calls atomic.Int64
+	c, _ := newTestClient(t, "", func(w http.ResponseWriter, _ *http.Request) {
+		writeListens(t, w, []apiListen{listen(windowTo.Unix()-calls.Add(1), "t", "a")})
+	})
+	c.page = 1
+	if _, err := c.Listens(context.Background(), "alice", windowFrom, windowTo); err != nil {
+		t.Fatal(err)
 	}
-	if time.Since(start) > 5*time.Second {
-		t.Fatal("hung request was not cut off")
+	if calls.Load() != maxPages {
+		t.Fatalf("made %d requests, want %d", calls.Load(), maxPages)
 	}
+}
+
+func TestErrorsCarryTheAPIsMessage(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"code":400,"error":"bad max_ts"}`: "HTTP status 400 Bad Request: bad max_ts",
+		`{"code":400}`:                      "HTTP status 400 Bad Request",
+		`<html>`:                            "HTTP status 400 Bad Request",
+	} {
+		c, _ := newTestClient(t, "", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, body)
+		})
+		if _, err := c.Lookup(context.Background(), "alice"); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("body %s: got %v, want it to end in %q", body, err, want)
+		}
+	}
+}
+
+// hang is a server that accepts a request and never answers it.
+type hang struct{}
+
+func (hang) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+func TestHungServerIsCutOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := New("test-key")
+		c.http.Transport = hang{}
+		start := time.Now()
+		if _, err := c.Lookup(t.Context(), "alice"); err == nil {
+			t.Fatal("expected a timeout error")
+		}
+		if took := time.Since(start); took != 4*20*time.Second+14*time.Second {
+			t.Fatalf("took %s, want four 20s timeouts and waits of 2s, 4s and 8s", took)
+		}
+	})
 }
 
 func TestEscapesUserNameInPath(t *testing.T) {
@@ -344,5 +431,22 @@ func TestEscapesUserNameInPath(t *testing.T) {
 	}
 	if path != "/1/user/a%2Fb%20c/listen-count" {
 		t.Fatalf("path = %s", path)
+	}
+}
+
+func TestEachAttemptIsTraced(t *testing.T) {
+	spans := tracetest.Record(t)
+	c, _ := newTestClient(t, "", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	if _, err := c.Lookup(t.Context(), "alice"); err == nil {
+		t.Fatal("expected an error")
+	}
+	got := spans()
+	if len(got) != maxAttempts {
+		t.Fatalf("got %d spans, want one per attempt: %q", len(got), got)
+	}
+	for _, s := range got {
+		if !strings.HasPrefix(s, "listenbrainz listen-count !") || !strings.HasSuffix(s, "502 Bad Gateway") {
+			t.Errorf("span = %q", s)
+		}
 	}
 }

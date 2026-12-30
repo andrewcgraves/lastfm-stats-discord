@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -68,6 +70,32 @@ func FuzzMessages(f *testing.F) {
 			if sent[i] != d.Embeds[i] {
 				t.Fatalf("embed %d was reordered", i)
 			}
+		}
+	})
+}
+
+// Text from a listening service reaches a message only through Escape. The
+// digest for any track and artist must be the digest for plain words with the
+// escaped text put in their place.
+func FuzzDigestEscapesServiceText(f *testing.F) {
+	f.Add("*Two*", "Artist_A")
+	f.Add("`code` [x](https://evil.example)", "||spoiler||")
+	f.Add("", "\\")
+	f.Fuzz(func(t *testing.T, track, artist string) {
+		if len(track)+len(artist) > 400 {
+			t.Skip("long enough for an embed to be cut")
+		}
+		describe := func(track, artist string) string {
+			src := &fakeSource{listens: map[string][]listens.Listen{"alice": plays(3, track, artist, 1)}}
+			d, err := newBuilder(lastfmOnly(src), []store.User{lfmUser(1, "alice")}).Build(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return d.Embeds[0].Description
+		}
+		want := strings.NewReplacer("TRACK", Escape(track), "ARTIST", Escape(artist)).Replace(describe("TRACK", "ARTIST"))
+		if got := describe(track, artist); got != want {
+			t.Fatalf("track %q by %q:\ngot  %q\nwant %q", track, artist, got, want)
 		}
 	})
 }

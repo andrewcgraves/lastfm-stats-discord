@@ -1,7 +1,6 @@
 package bot
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,18 +9,20 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/digest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/listens"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/listenstest"
 	"github.com/andrewcgraves/lastfm-stats-discord/internal/store"
+	"github.com/andrewcgraves/lastfm-stats-discord/internal/tracetest"
 	"github.com/bwmarrin/discordgo"
 )
-
-func init() { retryDelayScale = 0 }
 
 // fakeDiscord stands in for the Discord REST API. It records every request and
 // answers through respond, which defaults to 200 with a minimal message body.
@@ -181,7 +182,7 @@ func newHarnessWith(t *testing.T, services ...listens.Service) *harness {
 		Digest:    h.digest,
 		Store:     h.store,
 		Sources:   sources,
-		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Log:       slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -190,6 +191,15 @@ func newHarnessWith(t *testing.T, services ...listens.Service) *harness {
 	t.Cleanup(b.cancel)
 	h.bot = b
 	return h
+}
+
+// setGateway puts the session in the state discordgo leaves it in after a
+// connect (or a disconnect) and a heartbeat ACK at ack.
+func (h *harness) setGateway(connected bool, ack time.Time) {
+	h.bot.s.Lock()
+	defer h.bot.s.Unlock()
+	h.bot.s.DataReady = connected
+	h.bot.s.LastHeartbeatAck = ack.UTC()
 }
 
 func command(name string, opts ...*discordgo.ApplicationCommandInteractionDataOption) *discordgo.InteractionCreate {
@@ -307,7 +317,7 @@ func TestLink(t *testing.T) {
 			if got := content(t, reqs[1]); got != "(<@555>) :link: (Alice)" {
 				t.Errorf("content = %q", got)
 			}
-			want := store.User{DiscordID: 555, Service: lc.service, Name: "Alice"}
+			want := store.User{DiscordID: 555, Account: listenstest.Account(lc.service, "Alice")}
 			if len(h.store.linked) != 1 || h.store.linked[0] != want {
 				t.Errorf("stored = %+v, want %+v (the service's canonical name)", h.store.linked, want)
 			}
@@ -382,6 +392,28 @@ func TestManualTriggerSplitsLargeDigests(t *testing.T) {
 	}
 	if reqs[2].Method != http.MethodPost || reqs[2].Path != followupPath || embedCount(t, reqs[2]) != 2 {
 		t.Errorf("follow-up should carry the remaining 2 embeds: %+v", reqs[2])
+	}
+}
+
+// A digest with a hole in it reads as complete, so stop at the first failure.
+func TestManualTriggerStopsAtAFailedFollowUp(t *testing.T) {
+	h := newHarness(t)
+	h.digest.fn = func(int) (*digest.Digest, error) { return digestWith(25), nil }
+	h.discord.respond = func(r recorded) (int, string) {
+		if r.Method == http.MethodPost && r.Path == followupPath {
+			return http.StatusForbidden, `{"message":"no"}`
+		}
+		return http.StatusOK, `{"id":"1"}`
+	}
+	h.bot.onInteraction(h.bot.s, command("manual-trigger"))
+	followUps := 0
+	for _, r := range h.discord.all() {
+		if r.Path == followupPath {
+			followUps++
+		}
+	}
+	if followUps != 1 {
+		t.Fatalf("sent %d follow-ups, want it to stop after the one that failed", followUps)
 	}
 }
 
@@ -471,78 +503,177 @@ func TestIgnoresOtherInteractionTypes(t *testing.T) {
 }
 
 func TestPostDigestRetriesServerErrors(t *testing.T) {
-	h := newHarness(t)
-	var calls int
-	h.discord.respond = func(r recorded) (int, string) {
-		calls++
-		if calls <= 2 {
-			return http.StatusInternalServerError, `{"message":"oops"}`
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		var calls int
+		h.discord.respond = func(r recorded) (int, string) {
+			calls++
+			if calls <= 2 {
+				return http.StatusInternalServerError, `{"message":"oops"}`
+			}
+			return http.StatusOK, `{"id":"1"}`
 		}
-		return http.StatusOK, `{"id":"1"}`
-	}
-	d := digestWith(1)
-	d.Embeds = append(d.Embeds, &discordgo.MessageEmbed{Image: &discordgo.MessageEmbedImage{URL: "attachment://g.png"}})
-	d.Files = []digest.File{{Name: "g.png", ContentType: "image/png", Data: []byte("PNGDATA")}}
+		d := digestWith(1)
+		d.Embeds = append(d.Embeds, &discordgo.MessageEmbed{Image: &discordgo.MessageEmbedImage{URL: "attachment://g.png"}})
+		d.Files = []digest.File{{Name: "g.png", ContentType: "image/png", Data: []byte("PNGDATA")}}
 
-	if err := h.bot.PostDigest(context.Background(), "chan-1", d); err != nil {
-		t.Fatal(err)
-	}
-	reqs := h.discord.all()
-	if len(reqs) != 3 {
-		t.Fatalf("got %d requests, want 3", len(reqs))
-	}
-	for _, r := range reqs {
-		if r.Path != "/channels/chan-1/messages" {
-			t.Fatalf("unexpected path %s", r.Path)
+		if err := h.bot.PostDigest(context.Background(), "chan-1", d); err != nil {
+			t.Fatal(err)
 		}
-		// Every retry must carry the full attachment, not an exhausted reader.
-		if !strings.Contains(r.Body, "PNGDATA") {
-			t.Fatal("attachment missing from (re)tried request")
+		reqs := h.discord.all()
+		if len(reqs) != 3 {
+			t.Fatalf("got %d requests, want 3", len(reqs))
 		}
+		for _, r := range reqs {
+			if r.Path != "/channels/chan-1/messages" {
+				t.Fatalf("unexpected path %s", r.Path)
+			}
+			// Every retry must carry the full attachment, not an exhausted reader.
+			if !strings.Contains(r.Body, "PNGDATA") {
+				t.Fatal("attachment missing from (re)tried request")
+			}
+		}
+	})
+}
+
+// Discord refusing a message is final. Discord being unwell is not.
+func TestPostDigestRetriesOnlyWhatCanSucceed(t *testing.T) {
+	for status, attempts := range map[int]int{400: 1, 403: 1, 404: 1, 499: 1, 500: 5, 503: 5} {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHarness(t)
+			h.discord.respond = func(recorded) (int, string) { return status, `{"message":"no"}` }
+			start := time.Now()
+			if err := h.bot.PostDigest(t.Context(), "chan-1", digestWith(1)); err == nil {
+				t.Fatal("expected an error")
+			}
+			if n := len(h.discord.all()); n != attempts {
+				t.Errorf("status %d: got %d requests, want %d", status, n, attempts)
+			}
+			// 5s, 10s, 20s and 40s, each jittered by up to 20%.
+			if took := time.Since(start); attempts > 1 && (took < 60*time.Second || took > 90*time.Second) {
+				t.Errorf("status %d: gave up after %s, want about 75s", status, took)
+			}
+		})
 	}
 }
 
-func TestPostDigestDoesNotRetryClientErrors(t *testing.T) {
-	h := newHarness(t)
-	h.discord.respond = func(recorded) (int, string) {
-		return http.StatusForbidden, `{"message":"Missing Permissions","code":50013}`
-	}
-	if err := h.bot.PostDigest(context.Background(), "chan-1", digestWith(1)); err == nil {
-		t.Fatal("expected an error")
-	}
-	if n := len(h.discord.all()); n != 1 {
-		t.Fatalf("got %d requests, want 1", n)
-	}
+// Global commands and the version are settled once, on the first READY that
+// gets through to Discord.
+func TestReadySetsUpOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		h.bot.version = "v9"
+		failing := true
+		h.discord.respond = func(r recorded) (int, string) {
+			if failing {
+				return http.StatusInternalServerError, `{}`
+			}
+			if r.Method == http.MethodPut {
+				return http.StatusOK, `[]`
+			}
+			return http.StatusOK, `{"description":"Hi"}`
+		}
+		ready := func() string {
+			before := len(h.discord.all())
+			h.bot.onReady(h.bot.s, &discordgo.Ready{User: &discordgo.User{ID: "app-1"}})
+			synctest.Wait()
+			var got []string
+			for _, r := range h.discord.all()[before:] {
+				got = append(got, r.Method+" "+r.Path)
+			}
+			slices.Sort(got)
+			return strings.Join(got, ", ")
+		}
+		h.bot.s.MaxRestRetries = 0
+
+		if got, want := ready(), "GET /applications/@me, PUT /applications/app-1/commands"; got != want {
+			t.Errorf("first READY, Discord failing: %s, want %s", got, want)
+		}
+		failing = false
+		if got, want := ready(), "GET /applications/@me, PATCH /applications/@me, PUT /applications/app-1/commands"; got != want {
+			t.Errorf("second READY: %s, want %s", got, want)
+		}
+		if got := ready(); got != "" {
+			t.Errorf("a later READY repeated the setup: %s", got)
+		}
+	})
 }
 
 func TestScheduledDigest(t *testing.T) {
-	h := newHarness(t)
-	h.digest.fn = func(call int) (*digest.Digest, error) {
-		if call == 1 {
-			return nil, errors.New("transient") // first attempt fails, retry succeeds
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		h.digest.fn = func(call int) (*digest.Digest, error) {
+			if call == 1 {
+				return nil, errors.New("transient") // first attempt fails, retry succeeds
+			}
+			return digestWith(11), nil
 		}
-		return digestWith(11), nil
-	}
-	h.bot.RunScheduledDigest(context.Background())
+		h.bot.RunScheduledDigest(context.Background())
 
-	reqs := h.discord.all()
-	if len(reqs) != 2 || reqs[0].Path != "/channels/chan-1/messages" || embedCount(t, reqs[0]) != 10 || embedCount(t, reqs[1]) != 1 {
-		t.Fatalf("requests = %+v", reqs)
+		reqs := h.discord.all()
+		if len(reqs) != 2 || reqs[0].Path != "/channels/chan-1/messages" || embedCount(t, reqs[0]) != 10 || embedCount(t, reqs[1]) != 1 {
+			t.Fatalf("requests = %+v", reqs)
+		}
+	})
+}
+
+// Stopping the bot mid-digest is not a failure members should hear about.
+func TestScheduledDigestStaysQuietOnShutdown(t *testing.T) {
+	h := newHarness(t)
+	ctx, stop := context.WithCancel(t.Context())
+	h.digest.fn = func(int) (*digest.Digest, error) {
+		stop()
+		return nil, context.Canceled
+	}
+	h.bot.RunScheduledDigest(ctx)
+	if got := h.discord.all(); len(got) != 0 {
+		t.Fatalf("the bot told the channel: %+v", got)
 	}
 }
 
-func TestScheduledDigestReportsFailure(t *testing.T) {
-	h := newHarness(t)
-	h.digest.fn = func(int) (*digest.Digest, error) { return nil, errors.New("down") }
-	h.bot.RunScheduledDigest(context.Background())
+func TestScheduledDigestTrace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		spans := tracetest.Record(t)
+		h := newHarness(t)
+		posts := 0
+		h.discord.respond = func(recorded) (int, string) {
+			if posts++; posts == 1 {
+				return http.StatusForbidden, `{"message":"Missing Access"}`
+			}
+			return http.StatusOK, `{"id":"1"}`
+		}
+		h.bot.RunScheduledDigest(t.Context())
+		h.bot.onInteraction(h.bot.s, command("ping"))
 
-	if h.digest.calls != 3 {
-		t.Errorf("expected 3 build attempts, got %d", h.digest.calls)
-	}
-	reqs := h.discord.all()
-	if len(reqs) != 1 || !strings.Contains(content(t, reqs[0]), "couldn't build this week's digest") {
-		t.Fatalf("requests = %+v", reqs)
-	}
+		got := spans()
+		if len(got) != 3 ||
+			!strings.HasPrefix(got[0], "weekly digest > discord post message message=1 !HTTP 403") ||
+			!strings.HasPrefix(got[1], "weekly digest !message 1: HTTP 403") ||
+			got[2] != "command ping" {
+			t.Errorf("spans = %q", got)
+		}
+	})
+}
+
+func TestScheduledDigestReportsFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		h.digest.fn = func(int) (*digest.Digest, error) { return nil, errors.New("down") }
+		start := time.Now()
+		h.bot.RunScheduledDigest(context.Background())
+
+		// 1m and 2m, each jittered by up to 20%.
+		if took := time.Since(start); took < 144*time.Second || took > 216*time.Second {
+			t.Errorf("gave up after %s, want about 3m", took)
+		}
+		if h.digest.calls != 3 {
+			t.Errorf("expected 3 build attempts, got %d", h.digest.calls)
+		}
+		reqs := h.discord.all()
+		if len(reqs) != 1 || !strings.Contains(content(t, reqs[0]), "couldn't build this week's digest") {
+			t.Fatalf("requests = %+v", reqs)
+		}
+	})
 }
 
 func TestStartRejectsBadToken(t *testing.T) {
@@ -559,17 +690,19 @@ func TestStartRejectsBadToken(t *testing.T) {
 }
 
 func TestStartRetriesUntilCancelled(t *testing.T) {
-	h := newHarness(t)
-	h.discord.respond = func(recorded) (int, string) { return http.StatusServiceUnavailable, `{}` }
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	err := h.bot.Start(ctx)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("got %v, want the context error", err)
-	}
-	if n := len(h.discord.all()); n < 2 {
-		t.Fatalf("expected repeated attempts during an outage, got %d", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		h.discord.respond = func(recorded) (int, string) { return http.StatusServiceUnavailable, `{}` }
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		err := h.bot.Start(ctx)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v, want the context error", err)
+		}
+		if n := len(h.discord.all()); n < 2 {
+			t.Fatalf("expected repeated attempts during an outage, got %d", n)
+		}
+	})
 }
 
 func registeredCommands(t *testing.T, h *harness) []string {
@@ -617,56 +750,55 @@ func TestRegisterCommandsOnlyForConfiguredServices(t *testing.T) {
 
 func TestHealth(t *testing.T) {
 	h := newHarness(t)
-	srv := httptest.NewServer(h.bot.HealthHandler())
-	defer srv.Close()
-
 	get := func() (int, Status) {
-		resp, err := http.Get(srv.URL + "/healthz")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
+		rec := httptest.NewRecorder()
+		h.bot.HealthHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var st Status
-		b, _ := io.ReadAll(resp.Body)
-		if err := json.NewDecoder(bytes.NewReader(b)).Decode(&st); err != nil {
-			t.Fatalf("decoding %q: %v", b, err)
+		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+			t.Fatalf("decoding %q: %v", rec.Body, err)
 		}
-		return resp.StatusCode, st
+		return rec.Code, st
 	}
 
 	if code, st := get(); code != http.StatusServiceUnavailable || st.Connected {
 		t.Errorf("disconnected session: got %d %+v", code, st)
 	}
 
-	h.bot.s.Lock()
-	h.bot.s.DataReady = true
-	h.bot.s.LastHeartbeatAck = time.Now().UTC()
-	h.bot.s.Unlock()
+	h.setGateway(true, time.Now())
 	if code, st := get(); code != http.StatusOK || !st.Connected {
 		t.Errorf("healthy session: got %d %+v", code, st)
 	}
 
-	h.bot.s.Lock()
-	h.bot.s.LastHeartbeatAck = time.Now().Add(-10 * time.Minute)
-	h.bot.s.Unlock()
+	h.setGateway(true, time.Now().Add(-10*time.Minute))
 	if code, st := get(); code != http.StatusServiceUnavailable || !strings.Contains(st.Reason, "heartbeat") {
 		t.Errorf("stale heartbeat: got %d %+v", code, st)
 	}
 }
 
 func TestHealthDoesNotHangOnLockedSession(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits for the 10s lock timeout")
-	}
-	h := newHarness(t)
-	h.bot.s.Lock() // simulate discordgo stuck inside Open()
-	defer h.bot.s.Unlock()
-	start := time.Now()
-	st := h.bot.Healthy()
-	if st.Connected || !strings.Contains(st.Reason, "locked") {
-		t.Fatalf("got %+v", st)
-	}
-	if time.Since(start) > 15*time.Second {
-		t.Fatal("health check blocked")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		h.bot.s.Lock() // simulate discordgo stuck inside Open()
+		defer h.bot.s.Unlock()
+		start := time.Now()
+		st := h.bot.Healthy()
+		if st.Connected || !strings.Contains(st.Reason, "locked") {
+			t.Fatalf("got %+v", st)
+		}
+		if took := time.Since(start); took != 10*time.Second {
+			t.Fatalf("health check took %s, want 10s", took)
+		}
+	})
+}
+
+func TestHealthWaitsForABusySession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		h.setGateway(true, time.Now())
+		h.bot.s.Lock() // a normal connect takes a moment
+		time.AfterFunc(3*time.Second, h.bot.s.Unlock)
+		if st := h.bot.Healthy(); !st.Connected {
+			t.Fatalf("got %+v", st)
+		}
+	})
 }
