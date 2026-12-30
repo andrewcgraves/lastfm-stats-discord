@@ -55,7 +55,7 @@ func (s *stack) slashCommand(ctx context.Context, out io.Writer, user, command s
 		}
 		options[name] = value
 	}
-	return s.command("slash-"+filepath.Base(command), out, func(p *proof) error {
+	return s.command("slash-"+strings.ReplaceAll(filepath.Base(command), " ", "-"), out, func(p *proof) error {
 		it, err := s.slash(ctx, p, user, command, options)
 		if err != nil {
 			return err
@@ -205,9 +205,9 @@ func (s *stack) digest(ctx context.Context, p *proof) (posted []fakeworld.Messag
 	})
 	if err != nil {
 		got := cmp.Or(show(posted), "no post")
-		return posted, fmt.Errorf("expected the scheduled digest in the channel; saw %s: %w. The bot's log is in %s", got, err, s.rel(s.path("logs")))
+		return posted, fmt.Errorf("expected the scheduled digest in a channel; saw %s: %w. The bot's log is in %s", got, err, s.rel(s.path("logs")))
 	}
-	p.logf("the channel received %d message(s):\n%s", len(posted), show(posted))
+	p.logf("the server received %d message(s):\n%s", len(posted), show(posted))
 	return posted, nil
 }
 
@@ -247,13 +247,26 @@ func (s *stack) messagesCommand(ctx context.Context, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		p.logf("%d message(s) in the channel\n%s", len(msgs), show(msgs))
+		p.logf("%d message(s) in the server\n%s", len(msgs), show(msgs))
 		return s.saveAttachments(ctx, p, msgs)
 	})
 }
 
 func (s *stack) faultCommand(ctx context.Context, out io.Writer, name string, on bool) error {
 	return s.command("fault-"+filepath.Base(name), out, func(p *proof) error { return s.fault(ctx, p, name, on) })
+}
+
+func (s *stack) deleteChannelCommand(ctx context.Context, out io.Writer, name string) error {
+	return s.command("delete-channel", out, func(p *proof) error { return s.deleteChannel(ctx, p, name) })
+}
+
+func (s *stack) deleteChannel(ctx context.Context, p *proof, name string) error {
+	w, err := s.client(ctx)
+	if err != nil {
+		return err
+	}
+	p.logf("deleting the channel %s", name)
+	return w.DeleteChannel(ctx, strings.TrimPrefix(name, "#"))
 }
 
 const faultDatabase = "database"

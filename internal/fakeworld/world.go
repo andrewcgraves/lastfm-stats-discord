@@ -25,7 +25,7 @@ import (
 type Config struct {
 	Authority  *Authority
 	Token      string // the only bot token Discord accepts
-	ChannelID  string // the only channel that exists
+	ChannelID  string // the bot's default channel, #music
 	LastFMKey  string // the only Last.fm API key that works
 	BotHealthz string // the bot's health endpoint, which the host cannot reach
 }
@@ -44,7 +44,7 @@ type Fault string
 const (
 	// FaultGateway drops every gateway connection and refuses new ones.
 	FaultGateway Fault = "gateway"
-	// FaultLostReply stores the next message posted to the channel, then drops
+	// FaultLostReply stores the next message posted to a channel, then drops
 	// the connection without answering. It clears itself after that message.
 	FaultLostReply Fault = "lost-reply"
 )
@@ -75,6 +75,7 @@ type Snapshot struct {
 	GuildCommands   []Command      `json:"guild_commands"`
 	GlobalCommands  []Command      `json:"global_commands"`
 	GlobalOverwrite bool           `json:"global_overwrite"` // the bot has set the global commands
+	Channels        []Channel      `json:"channels"`
 	Faults          map[Fault]bool `json:"faults"`
 	Violations      []Violation    `json:"violations"`
 	Traffic         []Event        `json:"traffic"`
@@ -91,6 +92,8 @@ type World struct {
 	commands     map[string][]Command // by guild ID; "" holds the global ones
 	messages     []*Message
 	files        map[string][]byte // by attachment ID
+	channels     []Channel
+	deleted      map[string]bool // by channel ID
 	interactions []*Interaction
 	sessions     map[string]*session
 	online       *session
@@ -109,6 +112,8 @@ func New(cfg Config) *World {
 		aboutMe:  ownerAboutMe,
 		commands: map[string][]Command{},
 		files:    map[string][]byte{},
+		channels: startingChannels(cfg.ChannelID),
+		deleted:  map[string]bool{},
 		sessions: map[string]*session{},
 		faults:   map[Fault]bool{},
 	}
@@ -159,6 +164,7 @@ func (w *World) snapshot() Snapshot {
 		GuildCommands:   slices.Clone(w.commands[guildID]),
 		GlobalCommands:  slices.Clone(w.commands[""]),
 		GlobalOverwrite: overwritten,
+		Channels:        slices.Clone(w.channels),
 		Faults:          faults,
 		Violations:      slices.Clone(w.violations),
 		Traffic:         slices.Clone(w.traffic),

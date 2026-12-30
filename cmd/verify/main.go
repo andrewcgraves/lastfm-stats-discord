@@ -23,10 +23,12 @@ const usage = `usage: go run ./cmd/verify <command> [-run name] [arguments]
   launch [-image ref]     build the image from the working tree and start it with an empty database
   doctor                  check that the run is ours, healthy, the right build, and sealed off
   slash <discord-user-id> <command> [option=value ...]
-                          use a slash command and print what that member sees
-  digest                  make the scheduled digest fire once and print what the channel received
+                          use a slash command and print what that member sees;
+                          quote a subcommand, as in "channels show"
+  digest                  make the scheduled digest fire once and print what was posted, and where
   links                   print the account links in Postgres
-  messages                print everything the bot said in the channel
+  messages                print everything the bot said in the server
+  delete-channel <name>   delete a channel of the server, such as stats
   fault <name> on|off     gateway, database or lost-reply
   logs                    save and print the bot's log
   cleanup                 remove everything this run started; keep the evidence
@@ -88,6 +90,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return fmt.Errorf("%w: slash takes a Discord user ID, a command, and its options", errUsage)
 		}
 		return s.slashCommand(ctx, out, rest[0], strings.TrimPrefix(rest[1], "/"), rest[2:])
+	case "delete-channel":
+		if err := want(1, "a channel name"); err != nil {
+			return err
+		}
+		return s.deleteChannelCommand(ctx, out, rest[0])
 	case "fault":
 		if err := want(2, "a fault name and on or off"); err != nil {
 			return err

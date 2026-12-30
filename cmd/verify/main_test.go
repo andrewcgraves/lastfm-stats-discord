@@ -19,6 +19,7 @@ func TestBadUsageIsReportedBeforeDockerIsTouched(t *testing.T) {
 		{"doctor", "-image", "x"},
 		{"slash", "1001"},
 		{"slash", "1001", "ping", "no-equals-sign"},
+		{"delete-channel"},
 		{"fault", "gateway"},
 		{"fault", "gateway", "maybe"},
 	} {

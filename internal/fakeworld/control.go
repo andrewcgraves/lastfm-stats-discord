@@ -72,6 +72,13 @@ func (w *World) controlHandler() http.Handler {
 		}
 		rw.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("DELETE /channels/{name}", func(rw http.ResponseWriter, r *http.Request) {
+		if err := w.deleteChannel(r.PathValue("name")); err != nil {
+			refuse(rw, http.StatusConflict, err)
+			return
+		}
+		rw.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /bot/healthz", w.botHealth)
 	return mux
 }
@@ -122,19 +129,26 @@ func (w *World) sendSlash(in slashRequest) (string, error) {
 	if _, err := strconv.ParseUint(in.User, 10, 64); err != nil {
 		return "", fmt.Errorf("%q is not a Discord user ID (a number)", in.User)
 	}
+	typed := strings.Fields(in.Command)
+	if len(typed) == 0 {
+		return "", errors.New("no command")
+	}
 	w.mu.Lock()
-	cmds, s := w.commands[guildID], w.online
+	cmds, s, channels := w.commands[guildID], w.online, slices.Clone(w.channels)
 	w.mu.Unlock()
 
-	i := slices.IndexFunc(cmds, func(c Command) bool { return c.Name == in.Command })
+	i := slices.IndexFunc(cmds, func(c Command) bool { return c.Name == typed[0] })
 	if i < 0 {
 		var names []string
 		for _, c := range cmds {
 			names = append(names, "/"+c.Name)
 		}
-		return "", fmt.Errorf("the server has no command /%s; it has %s", in.Command, strings.Join(names, ", "))
+		return "", fmt.Errorf("the server has no command /%s; it has %s", typed[0], strings.Join(names, ", "))
 	}
-	opts, err := fillOptions(cmds[i], in.Options)
+	if err := offered(cmds[i], in.User); err != nil {
+		return "", err
+	}
+	filled, err := fillCommand(cmds[i], typed, in.Options, channels)
 	if err != nil {
 		return "", err
 	}
@@ -143,19 +157,26 @@ func (w *World) sendSlash(in slashRequest) (string, error) {
 	}
 
 	w.mu.Lock()
-	it := &Interaction{ID: w.nextIDLocked(), User: in.User, Command: in.Command, Options: opts, SentAt: time.Now(), Messages: []*Message{}}
+	it := &Interaction{ID: w.nextIDLocked(), User: in.User, Command: strings.Join(typed, " "), Options: filled.options, SentAt: time.Now(), Messages: []*Message{}}
 	it.token = "interaction-token-" + it.ID
 	w.interactions = append(w.interactions, it)
 	w.mu.Unlock()
 	time.AfterFunc(ackWindow, func() { w.expire(it) })
 
+	permissions := strconv.FormatInt(permissionsOf(in.User), 10)
+	resolved := map[string]any{}
+	for _, c := range filled.channels {
+		resolved[c.ID] = map[string]any{"id": c.ID, "name": c.Name, "type": channelText, "permissions": permissions}
+	}
+
 	err = w.dispatch(s, "INTERACTION_CREATE", map[string]any{
 		"id": it.ID, "application_id": applicationID, "type": 2, "token": it.token, "version": 1,
-		"guild_id": guildID, "channel_id": w.cfg.ChannelID, "locale": "en-US", "guild_locale": "en-US", "app_permissions": "2147483647",
-		"data": map[string]any{"id": cmds[i].ID, "name": in.Command, "type": commandChatInput, "options": opts},
+		"guild_id": guildID, "channel_id": w.cfg.ChannelID, "locale": "en-US", "guild_locale": "en-US", "app_permissions": strconv.Itoa(everyone),
+		"data": map[string]any{"id": cmds[i].ID, "name": typed[0], "type": commandChatInput, "options": filled.options,
+			"resolved": map[string]any{"channels": resolved}},
 		"member": map[string]any{
 			"user":  map[string]any{"id": in.User, "username": "member-" + in.User, "discriminator": "0"},
-			"roles": []any{}, "permissions": "2147483647", "joined_at": "2024-01-01T00:00:00Z", "deaf": false, "mute": false,
+			"roles": []any{}, "permissions": permissions, "joined_at": "2024-01-01T00:00:00Z", "deaf": false, "mute": false,
 		},
 	})
 	return it.ID, err
@@ -171,26 +192,40 @@ func (w *World) expire(it *Interaction) {
 	}
 }
 
-func fillOptions(c Command, given map[string]string) ([]Option, error) {
-	out := []Option{}
-	for _, o := range c.Options {
+func fillOptions(command string, opts []CommandOption, given map[string]string, channels []Channel) (chosen, error) {
+	out := chosen{options: []Option{}}
+	for _, o := range opts {
 		v, ok := given[o.Name]
 		if !ok {
 			if o.Required {
-				return nil, fmt.Errorf("/%s needs %s=<value> (%s)", c.Name, o.Name, o.Description)
+				return out, fmt.Errorf("/%s needs %s=<value> (%s)", command, o.Name, o.Description)
 			}
 			continue
 		}
-		if o.Type != optionString {
-			return nil, fmt.Errorf("option %s has type %d, and this world only knows how to fill in text (type %d)", o.Name, o.Type, optionString)
+		var value any = v
+		switch {
+		case o.Type == optionChannel:
+			ch, err := fillChannel(o, v, channels)
+			if err != nil {
+				return out, err
+			}
+			value = ch.ID
+			out.channels = append(out.channels, ch)
+		case o.Type != optionString:
+			return out, fmt.Errorf("option %s has type %d, and this world only knows how to fill in text (%d) and channels (%d)", o.Name, o.Type, optionString, optionChannel)
+		case len(o.Choices) > 0:
+			var err error
+			if value, err = fillChoice(o, v); err != nil {
+				return out, err
+			}
 		}
 		if n := utf8.RuneCountInString(v); (o.MaxLength != nil && n > *o.MaxLength) || (o.MinLength != nil && n < *o.MinLength) {
-			return nil, fmt.Errorf("the Discord app does not accept %d characters for %s", n, o.Name)
+			return out, fmt.Errorf("the Discord app does not accept %d characters for %s", n, o.Name)
 		}
-		out = append(out, Option{o.Name, o.Type, v})
+		out.options = append(out.options, Option{Name: o.Name, Type: o.Type, Value: value})
 	}
-	if len(out) != len(given) {
-		return nil, fmt.Errorf("/%s does not have all of the options you gave: %v", c.Name, given)
+	if len(out.options) != len(given) {
+		return out, fmt.Errorf("/%s does not have all of the options you gave: %v", command, given)
 	}
 	return out, nil
 }
@@ -211,7 +246,7 @@ func (c *Client) State(ctx context.Context) (Snapshot, error) {
 	return ask[Snapshot](ctx, c, http.MethodGet, "/state", nil)
 }
 
-// Messages returns everything the bot said in the channel, oldest first.
+// Messages returns everything the bot said in the server, oldest first.
 func (c *Client) Messages(ctx context.Context) ([]Message, error) {
 	return ask[[]Message](ctx, c, http.MethodGet, "/messages", nil)
 }
@@ -221,7 +256,9 @@ func (c *Client) Attachment(ctx context.Context, id string) ([]byte, error) {
 	return c.do(ctx, http.MethodGet, "/attachments/"+url.PathEscape(id), nil)
 }
 
-// Slash uses a slash command as user, and returns the interaction's ID.
+// Slash uses a slash command as user, and returns the interaction's ID. A
+// subcommand follows the command after a space. Options are given the way a
+// member picks them: a choice by its label, and a channel by its name.
 func (c *Client) Slash(ctx context.Context, user, command string, options map[string]string) (string, error) {
 	return ask[string](ctx, c, http.MethodPost, "/interactions", slashRequest{user, command, options})
 }
@@ -234,6 +271,12 @@ func (c *Client) Interaction(ctx context.Context, id string) (Interaction, error
 // SetFault turns a fault on or off.
 func (c *Client) SetFault(ctx context.Context, f Fault, on bool) error {
 	_, err := c.do(ctx, http.MethodPut, "/faults/"+url.PathEscape(string(f))+"?on="+strconv.FormatBool(on), nil)
+	return err
+}
+
+// DeleteChannel deletes a channel of the server, by name.
+func (c *Client) DeleteChannel(ctx context.Context, name string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/channels/"+url.PathEscape(name), nil)
 	return err
 }
 

@@ -108,7 +108,7 @@ func (s *stack) commandsJourney(ctx context.Context, p *proof) error {
 		names = append(names, "/"+c.Name)
 	}
 	slices.Sort(names)
-	want := []string{"/" + linkFM, "/" + linkLB, "/manual-trigger", "/ping"}
+	want := []string{"/channels", "/" + linkFM, "/" + linkLB, "/manual-trigger", "/ping"}
 	err = errors.Join(
 		p.check(slices.Equal(names, want), "the server to have "+strings.Join(want, ", "), strings.Join(names, ", ")),
 		p.check(st.GlobalOverwrite && len(st.GlobalCommands) == 0, "the global commands to be cleared", fmt.Sprintf("cleared=%v, %d left", st.GlobalOverwrite, len(st.GlobalCommands))),
@@ -202,6 +202,75 @@ func (s *stack) scheduledDigestJourney(ctx context.Context, p *proof) error {
 		return err
 	}
 	return s.checkDigest(ctx, p, posted)
+}
+
+// channelsJourney moves the weekly digest to another channel, then deletes that
+// channel. A digest must never be lost on the way.
+func (s *stack) channelsJourney(ctx context.Context, p *proof) error {
+	if err := s.link(ctx, p, memberBusyLB, linkLB, optLB, "busy_bea"); err != nil {
+		return err
+	}
+	w, err := s.client(ctx)
+	if err != nil {
+		return err
+	}
+	st, err := w.State(ctx)
+	if err != nil {
+		return err
+	}
+	mention := map[string]string{} // by channel name
+	for _, c := range st.Channels {
+		mention[c.Name] = "<#" + c.ID + ">"
+	}
+	says := func(command string, options map[string]string, texts ...string) error {
+		it, err := s.slash(ctx, p, fakeworld.ManagerID, command, options)
+		if err != nil {
+			return err
+		}
+		errs := []error{p.check(!slices.ContainsFunc(it.Messages, func(m fakeworld.Message) bool { return !m.Ephemeral }),
+			"only the member who asked to see the reply", show(it.Messages))}
+		for _, t := range texts {
+			errs = append(errs, p.check(strings.Contains(it.text(), t), fmt.Sprintf("/%s to say %q", command, t), it.text()))
+		}
+		return errors.Join(errs...)
+	}
+	move := func(channel string) map[string]string {
+		return map[string]string{"messages": "Weekly listening digest", "channel": channel}
+	}
+	// digestIn checks that the scheduled digest went to channel and nowhere else.
+	digestIn := func(channel string) ([]fakeworld.Message, error) {
+		posted, err := s.digest(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		elsewhere := slices.ContainsFunc(posted, func(m fakeworld.Message) bool { return m.Channel != channel })
+		section := slices.ContainsFunc(posted, func(m fakeworld.Message) bool {
+			return slices.ContainsFunc(m.Embeds, func(e fakeworld.Embed) bool { return strings.Contains(e.Description, "<@"+memberBusyLB+">") })
+		})
+		return posted, errors.Join(
+			p.check(!elsewhere, "every message to be in #"+channel, show(posted)),
+			p.check(section, "the digest to have a section for member "+memberBusyLB, show(posted)),
+		)
+	}
+
+	_, hidden := s.slash(ctx, p, memberBusyLB, "channels show", nil)
+	errs := []error{
+		p.check(hidden != nil && strings.Contains(hidden.Error(), "does not offer"), "/channels to be hidden from a member without Manage Server", fmt.Sprint(hidden)),
+		says("channels show", nil, mention["music"], "(default)"),
+		says("channels set", move("read-only"), "nothing was changed", "Send Messages, Embed Links, Attach Files"),
+		says("channels show", nil, mention["music"], "(default)"),
+		says("channels set", move("stats"), "now posted in "+mention["stats"]),
+	}
+	_, err = digestIn("stats")
+	// The digest restarted the bot, so this also proves that the choice is kept.
+	errs = append(errs, err, says("channels show", nil, mention["stats"]))
+
+	if err := s.deleteChannel(ctx, p, "stats"); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	posted, err := digestIn("music")
+	notice := slices.ContainsFunc(posted, func(m fakeworld.Message) bool { return strings.Contains(m.Content, "can't post in "+mention["stats"]) })
+	return errors.Join(append(errs, err, p.check(notice, "a note that the chosen channel is gone", show(posted)))...)
 }
 
 // checkDigest checks what the members linked by linkMembers get to

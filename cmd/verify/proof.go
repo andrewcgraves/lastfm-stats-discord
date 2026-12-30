@@ -79,7 +79,7 @@ func show(msgs []fakeworld.Message) string {
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, "  | "+format+"\n", args...) }
 	for _, m := range msgs {
-		fmt.Fprintf(&b, "  %s %s", m.Kind, m.ID)
+		fmt.Fprintf(&b, "  %s %s in #%s", m.Kind, m.ID, m.Channel)
 		if m.Ephemeral {
 			b.WriteString(" (only this member sees it)")
 		}

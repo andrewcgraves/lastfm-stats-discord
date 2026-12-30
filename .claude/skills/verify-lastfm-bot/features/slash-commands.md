@@ -4,7 +4,7 @@ Members type `/` and find the bot's commands. `/ping` answers at once with the r
 
 ## Sub-features
 
-- `commands-registered` offers `/ping`, `/manual-trigger` and a link command for each configured service.
+- `commands-registered` offers `/ping`, `/manual-trigger`, `/channels` and a link command for each configured service.
 - `ping` replies "Pong..." with the round trip time.
 - `profile` shows the status and the version, and keeps the text the owner wrote in About Me.
 

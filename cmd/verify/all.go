@@ -33,6 +33,10 @@ var (
 		{"scheduled-digest", (*stack).scheduledDigestJourney},
 		{"contract", (*stack).contractJourney},
 	}
+	channelJourneys = []journey{
+		{"channels", (*stack).channelsJourney},
+		{"contract", (*stack).contractJourney},
+	}
 	outageJourneys = []journey{
 		{"gateway-outage", (*stack).gatewayOutageJourney},
 		{"database-outage", (*stack).databaseOutageJourney},
@@ -92,7 +96,11 @@ func runAll(ctx context.Context, out io.Writer, s *stack, image string) (err err
 	if err != nil {
 		return err
 	}
-	for _, each := range []*stack{s, schedule, outages} {
+	channels, err := newStack(ctx, name+"-channels")
+	if err != nil {
+		return err
+	}
+	for _, each := range []*stack{s, schedule, outages, channels} {
 		if up, err := each.exists(ctx); err != nil {
 			return err
 		} else if up {
@@ -105,14 +113,14 @@ func runAll(ctx context.Context, out io.Writer, s *stack, image string) (err err
 		// Clean up after Ctrl-C too, when ctx is already cancelled.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
-		err = errors.Join(err, cleanUp(ctx, out, s, schedule, outages))
+		err = errors.Join(err, cleanUp(ctx, out, s, schedule, outages, channels))
 		say(out, "\n%.0fs in total", time.Since(start).Seconds())
 	}()
 
 	if err := s.prepare(ctx, image, nil); err != nil {
 		return err
 	}
-	for _, each := range []*stack{schedule, outages} {
+	for _, each := range []*stack{schedule, outages, channels} {
 		if err := each.prepare(ctx, "", s); err != nil {
 			return err
 		}
@@ -136,6 +144,7 @@ func runAll(ctx context.Context, out io.Writer, s *stack, image string) (err err
 		launched(s, memberJourneys),
 		launched(schedule, scheduleJourneys),
 		launched(outages, outageJourneys),
+		launched(channels, channelJourneys),
 	)
 	if ctx.Err() != nil {
 		return ctx.Err()
