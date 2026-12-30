@@ -173,11 +173,7 @@ func (w *World) identify(conn *gatewayConn, raw json.RawMessage) error {
 		"guilds":      []any{map[string]any{"id": guildID, "unavailable": true}},
 	})
 	if err == nil && d.Intents&intentGuilds != 0 {
-		err = w.dispatch(s, "GUILD_CREATE", map[string]any{
-			"id": guildID, "name": guildName, "unavailable": false, "member_count": 5, "joined_at": time.Now().UTC(),
-			"channels": []any{map[string]any{"id": w.cfg.ChannelID, "type": 0, "name": "music"}},
-			"roles":    []any{}, "emojis": []any{}, "members": []any{}, "presences": []any{}, "voice_states": []any{}, "threads": []any{},
-		})
+		err = w.dispatch(s, "GUILD_CREATE", w.guildObject())
 	}
 	if err != nil {
 		return err

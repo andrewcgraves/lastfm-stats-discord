@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -30,6 +31,7 @@ const (
 	maxChoices            = 25
 	maxCommandDescription = 100
 	maxOptionLength       = 6000
+	maxChoiceLength       = 100
 )
 
 // Embed is a rich embed, as far as this world looks at one.
@@ -73,18 +75,22 @@ type Command struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Options     []CommandOption `json:"options,omitempty"`
+	// DefaultMemberPermissions is a permission bit set. The app hides the
+	// command from members without them.
+	DefaultMemberPermissions *string `json:"default_member_permissions,omitempty"`
 }
 
 // CommandOption is one option of a Command.
 type CommandOption struct {
-	Type        int             `json:"type"`
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Required    bool            `json:"required,omitempty"`
-	MinLength   *int            `json:"min_length,omitempty"`
-	MaxLength   *int            `json:"max_length,omitempty"`
-	Choices     []Choice        `json:"choices,omitempty"`
-	Options     []CommandOption `json:"options,omitempty"`
+	Type         int             `json:"type"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description"`
+	Required     bool            `json:"required,omitempty"`
+	MinLength    *int            `json:"min_length,omitempty"`
+	MaxLength    *int            `json:"max_length,omitempty"`
+	ChannelTypes []int           `json:"channel_types,omitempty"`
+	Choices      []Choice        `json:"choices,omitempty"`
+	Options      []CommandOption `json:"options,omitempty"`
 }
 
 // Choice is one allowed value of a CommandOption.
@@ -95,7 +101,10 @@ type Choice struct {
 
 const (
 	commandChatInput = 1
+	optionSubcommand = 1
+	optionGroup      = 2
 	optionString     = 3
+	optionChannel    = 7
 	optionLastType   = 11
 )
 
@@ -104,6 +113,8 @@ type apiError struct {
 	status  int
 	code    int
 	message string
+	// blameless marks a refusal the bot had no way to see coming.
+	blameless bool
 }
 
 func (e *apiError) Error() string {
@@ -111,7 +122,7 @@ func (e *apiError) Error() string {
 }
 
 func invalidForm(field, format string, args ...any) *apiError {
-	return &apiError{http.StatusBadRequest, 50035, "Invalid Form Body: " + field + ": " + fmt.Sprintf(format, args...)}
+	return &apiError{status: http.StatusBadRequest, code: 50035, message: "Invalid Form Body: " + field + ": " + fmt.Sprintf(format, args...)}
 }
 
 func tooLong(field, s string, limit int) *apiError {
@@ -134,7 +145,7 @@ func firstError(errs ...*apiError) *apiError {
 // names of its attachments.
 func checkMessage(content string, embeds []Embed, uploaded map[string]bool) *apiError {
 	if strings.TrimSpace(content) == "" && len(embeds) == 0 && len(uploaded) == 0 {
-		return &apiError{http.StatusBadRequest, 50006, "Cannot send an empty message"}
+		return &apiError{status: http.StatusBadRequest, code: 50006, message: "Cannot send an empty message"}
 	}
 	if err := tooLong("content", content, maxContent); err != nil {
 		return err
@@ -244,16 +255,27 @@ func checkCommands(cmds []Command) *apiError {
 			return invalidForm(at+".name", "Application command names must be unique. %q is repeated.", c.Name)
 		}
 		seen[c.Name] = true
-		if err := firstError(checkName(at+".name", c.Name), checkDescription(at+".description", c.Description), checkOptions(at, c.Options)); err != nil {
+		if p := c.DefaultMemberPermissions; p != nil {
+			if _, err := strconv.ParseUint(*p, 10, 63); err != nil {
+				return invalidForm(at+".default_member_permissions", "%q is not a permission bit set", *p)
+			}
+		}
+		if err := firstError(checkName(at+".name", c.Name), checkDescription(at+".description", c.Description), checkOptions(at, 0, c.Options)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkOptions(at string, opts []CommandOption) *apiError {
+// checkOptions checks the options of a command, or those nested in one of its
+// options, whose type is parent (0 for a command). Subcommands may stand in a command and in a group, and groups only
+// in a command. Nothing else holds options.
+func checkOptions(at string, parent int, opts []CommandOption) *apiError {
 	if len(opts) > maxOptions {
 		return invalidForm(at+".options", "Must be %d or fewer in length. It is %d.", maxOptions, len(opts))
+	}
+	if parent > optionGroup && len(opts) > 0 {
+		return invalidForm(at+".options", "Only commands, subcommands and groups have options")
 	}
 	seen := map[string]bool{}
 	optional := false
@@ -262,6 +284,12 @@ func checkOptions(at string, opts []CommandOption) *apiError {
 		switch {
 		case o.Type < 1 || o.Type > optionLastType:
 			return invalidForm(field+".type", "%d is not an option type", o.Type)
+		case isSubcommand(o.Type) != isSubcommand(opts[0].Type):
+			return invalidForm(field+".type", "Sub-command and sub-command group option types are mutually exclusive to other options")
+		case o.Type == optionGroup && parent != 0, o.Type == optionSubcommand && parent == optionSubcommand, parent == optionGroup && o.Type != optionSubcommand:
+			return invalidForm(field+".type", "%d is not allowed at this level", o.Type)
+		case o.ChannelTypes != nil && o.Type != optionChannel:
+			return invalidForm(field+".channel_types", "is for channel options")
 		case seen[o.Name]:
 			return invalidForm(field+".name", "Option names must be unique. %q is repeated.", o.Name)
 		case o.Required && optional:
@@ -275,9 +303,16 @@ func checkOptions(at string, opts []CommandOption) *apiError {
 		case o.MaxLength != nil && (*o.MaxLength < 1 || *o.MaxLength > maxOptionLength):
 			return invalidForm(field+".max_length", "Must be between 1 and %d", maxOptionLength)
 		}
+		for j, c := range o.Choices {
+			value, _ := c.Value.(string) // numbers have no length limit
+			at := fmt.Sprintf("%s.choices[%d]", field, j)
+			if err := firstError(tooLong(at+".name", c.Name, maxChoiceLength), tooLong(at+".value", value, maxChoiceLength)); err != nil {
+				return err
+			}
+		}
 		seen[o.Name] = true
 		optional = optional || !o.Required
-		if err := firstError(checkName(field+".name", o.Name), checkDescription(field+".description", o.Description), checkOptions(field, o.Options)); err != nil {
+		if err := firstError(checkName(field+".name", o.Name), checkDescription(field+".description", o.Description), checkOptions(field, o.Type, o.Options)); err != nil {
 			return err
 		}
 	}

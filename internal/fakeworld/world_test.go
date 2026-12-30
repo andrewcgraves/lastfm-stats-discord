@@ -204,6 +204,9 @@ func TestDiscordRefusesWhatDiscordRefuses(t *testing.T) {
 	withOptions := func(opts ...any) []any {
 		return []any{map[string]any{"name": "ping", "description": "Ping", "options": opts}}
 	}
+	typed := func(kind int, name string, nested ...any) map[string]any {
+		return map[string]any{"type": kind, "name": name, "description": "d", "options": nested}
+	}
 	tests := []struct {
 		name, method, path string
 		body               any
@@ -220,12 +223,19 @@ func TestDiscordRefusesWhatDiscordRefuses(t *testing.T) {
 		{"empty message", "POST", post, map[string]any{"content": " "}, 400, "50006"},
 		{"long content", "POST", post, map[string]any{"content": strings.Repeat("a", 2001)}, 400, "2000 or fewer"},
 		{"unknown channel", "POST", "/channels/1/messages", map[string]any{"content": "hi"}, 404, "10003"},
+		{"channel the bot may only read", "POST", "/channels/710000000000000003/messages", map[string]any{"content": "hi"}, 403, "50013"},
 		{"unknown route", "GET", "/guilds/1/bans", nil, 404, "Not Found"},
 		{"uppercase command", "PUT", commands, []any{map[string]any{"name": "Ping", "description": "d"}}, 400, "name"},
 		{"command without description", "PUT", commands, []any{map[string]any{"name": "ping"}}, 400, "description"},
 		{"duplicate command", "PUT", commands, []any{ping, ping}, 400, "unique"},
 		{"option with a space", "PUT", commands, withOptions(option("a b", true)), 400, "options[0].name"},
 		{"required option last", "PUT", commands, withOptions(option("a", false), option("b", true)), 400, "Required options"},
+		{"subcommand beside an option", "PUT", commands, withOptions(typed(1, "a"), option("b", false)), 400, "mutually exclusive"},
+		{"subcommand in a subcommand", "PUT", commands, withOptions(typed(1, "a", typed(1, "b"))), 400, "not allowed at this level"},
+		{"options in a text option", "PUT", commands, withOptions(typed(3, "a", option("b", false))), 400, "have options"},
+		{"channel types on text", "PUT", commands, withOptions(map[string]any{"type": 3, "name": "a", "description": "d", "channel_types": []int{0}}), 400, "channel_types"},
+		{"long choice", "PUT", commands, withOptions(map[string]any{"type": 3, "name": "a", "description": "d", "choices": []any{map[string]any{"name": strings.Repeat("a", 101), "value": "v"}}}), 400, "choices[0].name"},
+		{"bad permissions", "PUT", commands, []any{map[string]any{"name": "ping", "description": "Ping", "default_member_permissions": "admin"}}, 400, "default_member_permissions"},
 		{"unknown server", "PUT", "/applications/" + app + "/guilds/1/commands", []any{ping}, 403, "50001"},
 		{"long About Me", "PATCH", "/applications/@me", map[string]any{"description": strings.Repeat("a", 401)}, 400, "400 or fewer"},
 		{"edit before acknowledgement", "PATCH", "/webhooks/" + app + "/nope/messages/@original", map[string]any{"content": "hi"}, 404, "10015"},
@@ -310,6 +320,84 @@ func TestSlashCommandWithDiscordgo(t *testing.T) {
 	})
 	if m := it.Messages[0]; m.Content != "Hello Ann, 42" || m.Thinking {
 		t.Errorf("reply = %+v", m)
+	}
+	if v := h.state().Violations; len(v) != 0 {
+		t.Errorf("violations: %+v", v)
+	}
+}
+
+func TestSubcommandsChannelsAndPermissions(t *testing.T) {
+	t.Parallel()
+	h := start(t)
+	s := h.connect()
+	h.register(map[string]any{"name": "move", "description": "Move", "default_member_permissions": "32", "options": []any{
+		map[string]any{"type": 1, "name": "show", "description": "Show"},
+		map[string]any{"type": 1, "name": "set", "description": "Set", "options": []any{
+			map[string]any{"type": 3, "name": "what", "description": "d", "required": true, "choices": []any{map[string]any{"name": "The digest", "value": "digest"}}},
+			map[string]any{"type": 7, "name": "to", "description": "d", "required": true, "channel_types": []int{0, 5}},
+		}},
+	}})
+	got := make(chan *discordgo.InteractionCreate, 1)
+	s.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
+		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredChannelMessageWithSource})
+		got <- i
+	})
+
+	ctx := context.Background()
+	good := map[string]string{"what": "The digest", "to": "#stats"}
+	for _, bad := range []struct {
+		user, command string
+		options       map[string]string
+		says          string
+	}{
+		{"42", "move show", nil, "does not offer /move"},
+		{fakeworld.ManagerID, "move", nil, "show, set"},
+		{fakeworld.ManagerID, "move away", nil, "no subcommand away"},
+		{fakeworld.ManagerID, "move set", map[string]string{"what": "digest", "to": "stats"}, `"The digest"`},
+		{fakeworld.ManagerID, "move set", map[string]string{"what": "The digest", "to": "nowhere"}, "#stats"},
+	} {
+		if _, err := h.driver.Slash(ctx, bad.user, bad.command, bad.options); err == nil || !strings.Contains(err.Error(), bad.says) {
+			t.Errorf("/%s %v by %s: %v; want an error with %q", bad.command, bad.options, bad.user, err, bad.says)
+		}
+	}
+	if _, err := h.driver.Slash(ctx, fakeworld.ManagerID, "move set", good); err != nil {
+		t.Fatal(err)
+	}
+	i := <-got
+	sub := i.ApplicationCommandData().Options[0]
+	target := sub.GetOption("to").ChannelValue(nil).ID
+	if sub.Name != "set" || sub.GetOption("what").StringValue() != "digest" || i.ApplicationCommandData().Resolved.Channels[target].Name != "stats" {
+		t.Errorf("the bot received %+v", i.ApplicationCommandData())
+	}
+	if i.Member.Permissions&discordgo.PermissionManageGuild == 0 {
+		t.Errorf("the manager's permissions are %d", i.Member.Permissions)
+	}
+
+	perms := func(channelID string) int64 {
+		p, err := s.State.UserChannelPermissions(app, channelID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if p := perms(target); p&discordgo.PermissionSendMessages == 0 {
+		t.Errorf("the bot has %d in #stats, and should be able to post", p)
+	}
+	if p := perms("710000000000000003"); p&discordgo.PermissionSendMessages != 0 || p&discordgo.PermissionViewChannel == 0 {
+		t.Errorf("the bot has %d in #read-only, and should only be able to read", p)
+	}
+
+	// The bot hears about a deleted channel. Posting there fails, but the bot
+	// may have been offline when it happened, so it is not a violation.
+	if err := h.driver.DeleteChannel(ctx, "stats"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the bot to hear about the deletion", func() bool { _, err := s.State.Channel(target); return err != nil })
+	if status, body := h.call("POST", "/channels/"+target+"/messages", map[string]any{"content": "hi"}, "Bot "+token); status != 404 {
+		t.Errorf("posting to a deleted channel: %d %s", status, body)
+	}
+	if err := h.driver.DeleteChannel(ctx, "stats"); err == nil {
+		t.Error("deleted the same channel twice")
 	}
 	if v := h.state().Violations; len(v) != 0 {
 		t.Errorf("violations: %+v", v)

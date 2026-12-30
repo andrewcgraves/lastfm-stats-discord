@@ -13,7 +13,7 @@ The production image runs unmodified. Only the network around it is fake: a prox
 go run ./cmd/verify all
 ```
 
-This launches three stacks, runs every journey, prints one `ok` or `FAIL` line each with its evidence file, and always cleans up. It takes about 30 seconds with a warm build cache. Exit status 0 means that everything passed. If a run you launched by hand is still up, remove it with `cleanup` first. Add `-image <ref>` to test an image that is already in Docker instead of building one.
+This launches four stacks, runs every journey, prints one `ok` or `FAIL` line each with its evidence file, and always cleans up. It takes about 40 seconds with a warm build cache. Exit status 0 means that everything passed. If a run you launched by hand is still up, remove it with `cleanup` first. Add `-image <ref>` to test an image that is already in Docker instead of building one.
 
 Run it after every change to the bot. To look at one behavior yourself, or to try something no journey covers, use the steps below.
 
@@ -38,13 +38,17 @@ Changes nothing. It fails unless the run came from this checkout, runs the code 
 | Command after `go run ./cmd/verify` | What it does |
 | --- | --- |
 | `slash 1001 ping` | Uses a slash command as the member with that Discord ID, and prints what they see. Any number works as an ID. Options look like `lastfm-username=BusyBob`. |
-| `digest` | Makes the scheduled digest fire once and prints what the channel received. |
+| `slash 3001 "channels show"` | Uses a subcommand. Member 3001 is the only one with Manage Server. |
+| `digest` | Makes the scheduled digest fire once and prints what was posted, and in which channel. |
 | `links` | Prints the account links in Postgres. |
-| `messages` | Prints everything the bot said in the channel. |
+| `messages` | Prints everything the bot said in the server. |
+| `delete-channel stats` | Deletes a channel for good. |
 | `fault gateway on` | Breaks something until you turn it `off`. The faults are `gateway`, `database` and `lost-reply`. |
 | `logs` | Prints the bot's log, including from before a restart. |
 
 The accounts that exist on ListenBrainz and Last.fm are the `Listeners` table in `internal/fakeworld/listening.go`: a busy, a quiet and a failing one on each. Any other name is unknown.
+
+The channels are `#music` (the default one), `#stats`, and `#read-only`, where the bot may not post.
 
 Read `features/README.md` before you drive a feature.
 
@@ -53,9 +57,9 @@ Read `features/README.md` before you drive a feature.
 Everything goes to `.verify/<run>/`, which git ignores. Each command prints the path of its transcript. Quote the transcript in your report.
 
 - `attachments/` has the files the bot posted. Open the chart and look at it.
-- `world.json` has every request, and every violation. `messages.json` has the channel. `all` and `cleanup` write both.
+- `world.json` has every request, and every violation. `messages.json` has everything the bot said. `all` and `cleanup` write both.
 - `logs/` has one log per container.
-- `all` spreads over three runs: `<run>`, `<run>-schedule` and `<run>-outages`.
+- `all` spreads over four runs: `<run>`, `<run>-schedule`, `<run>-outages` and `<run>-channels`.
 
 ## Cleanup
 
@@ -77,4 +81,4 @@ Every command takes `-run <name>` (default `local`). Runs with different names, 
 
 ## What this does not prove
 
-The fake Discord enforces documented limits and answers. It does not show how Discord renders a message, and it does not know undocumented behavior, permissions or rate limits. The listening services return fixed data in the documented shape. Say so when a change depends on any of these.
+The fake Discord enforces documented limits and answers. It does not show how Discord renders a message, and it does not know undocumented behavior or rate limits. It knows only the permissions to view, post, embed and attach in a channel, and Manage Server. The listening services return fixed data in the documented shape. Say so when a change depends on any of these.

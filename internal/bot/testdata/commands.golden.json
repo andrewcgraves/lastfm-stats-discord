@@ -42,5 +42,61 @@
     "name": "manual-trigger",
     "description": "Post this week's listening digest now",
     "options": null
+  },
+  {
+    "name": "channels",
+    "default_member_permissions": "32",
+    "description": "Choose which channel I post each kind of message to",
+    "options": [
+      {
+        "type": 1,
+        "name": "show",
+        "description": "Show where each kind of message is posted",
+        "channel_types": null,
+        "required": false,
+        "options": null,
+        "autocomplete": false,
+        "choices": null
+      },
+      {
+        "type": 1,
+        "name": "set",
+        "description": "Change where one kind of message is posted",
+        "channel_types": null,
+        "required": false,
+        "options": [
+          {
+            "type": 3,
+            "name": "messages",
+            "description": "Which messages to move",
+            "channel_types": null,
+            "required": true,
+            "options": null,
+            "autocomplete": false,
+            "choices": [
+              {
+                "name": "Weekly listening digest",
+                "value": "listening-digest"
+              }
+            ]
+          },
+          {
+            "type": 7,
+            "name": "channel",
+            "description": "Where to post them",
+            "channel_types": [
+              0,
+              5
+            ],
+            "required": true,
+            "options": null,
+            "autocomplete": false,
+            "choices": null
+          }
+        ],
+        "autocomplete": false,
+        "choices": null
+      }
+    ]
   }
 ]

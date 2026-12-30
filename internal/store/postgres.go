@@ -1,5 +1,5 @@
 // Package store persists the links between Discord accounts and listening
-// service accounts in Postgres.
+// service accounts, and the channel each kind of message goes to, in Postgres.
 package store
 
 import (
@@ -20,10 +20,18 @@ type User struct {
 	listens.Account
 }
 
-// Store reads and writes account links.
+// Feed is a kind of message the bot posts on its own.
+type Feed string
+
+// ListeningDigest is the weekly digest of everyone's listening.
+const ListeningDigest Feed = "listening-digest"
+
+// Store reads and writes account links and the channel of each feed.
 type Store interface {
 	LinkUser(ctx context.Context, u User) error
 	Users(ctx context.Context) ([]User, error)
+	SetChannel(ctx context.Context, feed Feed, channelID string) error
+	Channels(ctx context.Context) (map[Feed]string, error)
 }
 
 // schema is safe to run any number of times.
@@ -32,15 +40,19 @@ const schema = `CREATE TABLE IF NOT EXISTS links (
 	service    TEXT NOT NULL CHECK (service IN ('lastfm', 'listenbrainz')),
 	name       TEXT NOT NULL CHECK (name <> ''),
 	linked_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS feed_channels (
+	feed       TEXT PRIMARY KEY, -- not checked against a list, so a new feed needs no migration
+	channel_id TEXT NOT NULL CHECK (channel_id <> '')
 )`
 
-// Postgres is a Postgres-backed Store. It creates its table on first use, so
+// Postgres is a Postgres-backed Store. It creates its tables on first use, so
 // the database may be down when it is opened.
 type Postgres struct {
 	pool *pgxpool.Pool
 
 	mu    sync.Mutex
-	ready bool // the links table exists
+	ready bool // the tables exist
 }
 
 // Open returns a store for the database at databaseURL. It does not connect:
@@ -56,7 +68,7 @@ func Open(ctx context.Context, databaseURL string) (*Postgres, error) {
 // Close closes every connection.
 func (p *Postgres) Close() { p.pool.Close() }
 
-// ensureSchema creates the links table once. A failure is not remembered, so
+// ensureSchema creates the missing tables once. A failure is not remembered, so
 // the next call tries again.
 func (p *Postgres) ensureSchema(ctx context.Context) error {
 	p.mu.Lock()
@@ -65,13 +77,13 @@ func (p *Postgres) ensureSchema(ctx context.Context) error {
 		return nil
 	}
 	if _, err := p.pool.Exec(ctx, schema); err != nil {
-		return fmt.Errorf("creating links table: %w", err)
+		return fmt.Errorf("creating tables: %w", err)
 	}
 	p.ready = true
 	return nil
 }
 
-// Ping checks that the database is reachable and the links table exists.
+// Ping checks that the database is reachable and the tables exist.
 func (p *Postgres) Ping(ctx context.Context) error {
 	if err := p.ensureSchema(ctx); err != nil {
 		return err
@@ -127,6 +139,46 @@ func (p *Postgres) Users(ctx context.Context) (users []User, err error) {
 		return nil, fmt.Errorf("reading links: %w", err)
 	}
 	return users, nil
+}
+
+// SetChannel makes channelID the channel feed is posted to, replacing any
+// earlier choice.
+func (p *Postgres) SetChannel(ctx context.Context, feed Feed, channelID string) (err error) {
+	ctx, end := trace.Start(ctx, "store set channel")
+	defer func() { end(err) }()
+	if err := p.ensureSchema(ctx); err != nil {
+		return err
+	}
+	_, err = p.pool.Exec(ctx, `INSERT INTO feed_channels (feed, channel_id) VALUES ($1, $2)
+		ON CONFLICT (feed) DO UPDATE SET channel_id = excluded.channel_id`, feed, channelID)
+	if err != nil {
+		return fmt.Errorf("saving channel for %s: %w", feed, err)
+	}
+	return nil
+}
+
+// Channels returns the channel of every feed that has been given one.
+func (p *Postgres) Channels(ctx context.Context) (channels map[Feed]string, err error) {
+	ctx, end := trace.Start(ctx, "store channels")
+	defer func() { end(err) }()
+	if err := p.ensureSchema(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := p.pool.Query(ctx, `SELECT feed, channel_id FROM feed_channels`)
+	if err != nil {
+		return nil, fmt.Errorf("reading channels: %w", err)
+	}
+	channels = map[Feed]string{}
+	var feed Feed
+	var channelID string
+	_, err = pgx.ForEachRow(rows, []any{&feed, &channelID}, func() error {
+		channels[feed] = channelID
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading channels: %w", err)
+	}
+	return channels, nil
 }
 
 // Import adds the links of Discord accounts that have none yet, in one

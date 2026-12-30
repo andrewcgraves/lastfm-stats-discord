@@ -5,6 +5,7 @@ Each file is the recipe for one thing members or operators rely on. Commands are
 - [slash-commands.md](slash-commands.md): the commands in the server, `/ping`, and the bot's profile
 - [linking.md](linking.md): `/link-listenbrainz` and `/link-lastfm`
 - [digest.md](digest.md): the digest, from `/manual-trigger` and on schedule
+- [channels.md](channels.md): `/channels`, and what happens when the chosen channel is deleted
 - [outages.md](outages.md): Discord, the database or a reply goes missing
 - [operating.md](operating.md): settings, health check and shutdown
 

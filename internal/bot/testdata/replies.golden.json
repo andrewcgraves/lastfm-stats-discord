@@ -1,4 +1,67 @@
 {
+  "channels set": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null,
+          "flags": 64
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "Weekly listening digest: now posted in \u003c#chan-2\u003e."
+      }
+    }
+  ],
+  "channels set without permission": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null,
+          "flags": 64
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "I can't post in \u003c#chan-2\u003e, so nothing was changed. I'm missing these permissions there: Send Messages, Embed Links, Attach Files."
+      }
+    }
+  ],
+  "channels show": [
+    {
+      "request": "POST /interactions/int-1/itok/callback",
+      "body": {
+        "type": 5,
+        "data": {
+          "tts": false,
+          "content": "",
+          "components": null,
+          "embeds": null,
+          "flags": 64
+        }
+      }
+    },
+    {
+      "request": "PATCH /webhooks/app-1/itok/messages/@original",
+      "body": {
+        "content": "Weekly listening digest: \u003c#chan-1\u003e (default)"
+      }
+    }
+  ],
   "link": [
     {
       "request": "POST /interactions/int-1/itok/callback",

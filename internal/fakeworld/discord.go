@@ -19,15 +19,17 @@ const (
 
 // How a Message came to be.
 const (
-	KindPost     = "post"      // sent to the channel by the bot on its own
+	KindPost     = "post"      // sent to a channel by the bot on its own
 	KindReply    = "reply"     // the reply to a slash command
 	KindFollowUp = "follow-up" // sent after the reply to a slash command
 )
 
-// Message is something the bot said in the channel.
+// Message is something the bot said in the server.
 type Message struct {
 	ID          string       `json:"id"`
 	Kind        string       `json:"kind"`
+	ChannelID   string       `json:"channel_id"`
+	Channel     string       `json:"channel"` // its name
 	At          time.Time    `json:"at"`
 	Content     string       `json:"content"`
 	Embeds      []Embed      `json:"embeds"`
@@ -62,9 +64,10 @@ type Interaction struct {
 
 // Option is a value a member gave to a slash command.
 type Option struct {
-	Name  string `json:"name"`
-	Type  int    `json:"type"`
-	Value any    `json:"value"`
+	Name    string   `json:"name"`
+	Type    int      `json:"type"`
+	Value   any      `json:"value,omitempty"`
+	Options []Option `json:"options,omitempty"` // those of a subcommand
 }
 
 const flagEphemeral = 1 << 6
@@ -115,18 +118,20 @@ func botUser() map[string]any {
 type noContent struct{}
 
 // discordRoute checks the token, runs h, and answers in Discord's shape. Every
-// refusal is a violation.
+// refusal the bot could have avoided is a violation.
 func (w *World) discordRoute(needsToken bool, h func(*http.Request) (any, *apiError)) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
 		var body any
 		var err *apiError
 		if needsToken && r.Header.Get("Authorization") != "Bot "+w.cfg.Token {
-			err = &apiError{http.StatusUnauthorized, 0, "401: Unauthorized"}
+			err = &apiError{status: http.StatusUnauthorized, code: 0, message: "401: Unauthorized"}
 		} else {
 			body, err = h(r)
 		}
 		if err != nil {
-			w.violate(discordHost, "%s %s: %v", r.Method, r.URL.Path, err)
+			if !err.blameless {
+				w.violate(discordHost, "%s %s: %v", r.Method, r.URL.Path, err)
+			}
 			writeJSON(rw, err.status, map[string]any{"message": err.message, "code": err.code})
 			return
 		}
@@ -177,11 +182,11 @@ func (w *World) editApplication(r *http.Request) (any, *apiError) {
 // overwriteCommands replaces the global commands, or those of one guild.
 func (w *World) overwriteCommands(r *http.Request) (any, *apiError) {
 	if r.PathValue("app") != applicationID {
-		return nil, &apiError{http.StatusNotFound, 10002, "Unknown Application"}
+		return nil, &apiError{status: http.StatusNotFound, code: 10002, message: "Unknown Application"}
 	}
 	guild := r.PathValue("guild")
 	if guild != "" && guild != guildID {
-		return nil, &apiError{http.StatusForbidden, 50001, "Missing Access"}
+		return nil, &apiError{status: http.StatusForbidden, code: 50001, message: "Missing Access"}
 	}
 	var cmds []Command
 	if _, err := readBody(r, &cmds); err != nil {
@@ -218,12 +223,12 @@ func (w *World) acknowledge(r *http.Request) (any, *apiError) {
 	defer w.mu.Unlock()
 	it := w.interactionLocked(r.PathValue("token"))
 	if it == nil || it.ID != r.PathValue("id") || it.Expired {
-		return nil, &apiError{http.StatusNotFound, 10062, "Unknown interaction"}
+		return nil, &apiError{status: http.StatusNotFound, code: 10062, message: "Unknown interaction"}
 	}
 	if it.AckedAt != nil {
-		return nil, &apiError{http.StatusBadRequest, 40060, "Interaction has already been acknowledged."}
+		return nil, &apiError{status: http.StatusBadRequest, code: 40060, message: "Interaction has already been acknowledged."}
 	}
-	m := &Message{Kind: KindReply, Ephemeral: in.Data.Flags&flagEphemeral != 0}
+	m := &Message{Kind: KindReply, ChannelID: w.cfg.ChannelID, Channel: commandChannel, Ephemeral: in.Data.Flags&flagEphemeral != 0}
 	switch in.Type {
 	case 4: // reply now
 		if err := w.applyLocked(m, in.Data, files); err != nil {
@@ -274,7 +279,7 @@ func (w *World) followUp(r *http.Request) (any, *apiError) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Message{Kind: KindFollowUp, Ephemeral: in.Flags&flagEphemeral != 0}
+	m := &Message{Kind: KindFollowUp, ChannelID: w.cfg.ChannelID, Channel: commandChannel, Ephemeral: in.Flags&flagEphemeral != 0}
 	if err := w.applyLocked(m, in, files); err != nil {
 		return nil, err
 	}
@@ -287,8 +292,9 @@ func (w *World) followUp(r *http.Request) (any, *apiError) {
 }
 
 func (w *World) postMessage(r *http.Request) (any, *apiError) {
-	if r.PathValue("channel") != w.cfg.ChannelID {
-		return nil, &apiError{http.StatusNotFound, 10003, "Unknown Channel"}
+	ch, err := w.postable(r.PathValue("channel"))
+	if err != nil {
+		return nil, err
 	}
 	var in messagePayload
 	files, err := readBody(r, &in)
@@ -297,7 +303,7 @@ func (w *World) postMessage(r *http.Request) (any, *apiError) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	m := &Message{Kind: KindPost}
+	m := &Message{Kind: KindPost, ChannelID: ch.ID, Channel: ch.Name}
 	if err := w.applyLocked(m, in, files); err != nil {
 		return nil, err
 	}
@@ -320,10 +326,10 @@ func (w *World) interactionLocked(token string) *Interaction {
 func (w *World) acknowledgedLocked(r *http.Request) (*Interaction, *apiError) {
 	it := w.interactionLocked(r.PathValue("token"))
 	if r.PathValue("app") != applicationID || it == nil || it.AckedAt == nil {
-		return nil, &apiError{http.StatusNotFound, 10015, "Unknown Webhook (the interaction was never acknowledged)"}
+		return nil, &apiError{status: http.StatusNotFound, code: 10015, message: "Unknown Webhook (the interaction was never acknowledged)"}
 	}
 	if time.Since(it.SentAt) > tokenLifetime {
-		return nil, &apiError{http.StatusUnauthorized, 50027, "Invalid Webhook Token (it lasts 15 minutes)"}
+		return nil, &apiError{status: http.StatusUnauthorized, code: 50027, message: "Invalid Webhook Token (it lasts 15 minutes)"}
 	}
 	return it, nil
 }
@@ -347,7 +353,7 @@ func (w *World) applyLocked(m *Message, in messagePayload, files []upload) *apiE
 		size += len(f.data)
 	}
 	if size > maxUpload {
-		return &apiError{http.StatusRequestEntityTooLarge, 40005, "Request entity too large"}
+		return &apiError{status: http.StatusRequestEntityTooLarge, code: 40005, message: "Request entity too large"}
 	}
 	if err := checkMessage(content, embeds, uploaded); err != nil {
 		return err
@@ -357,7 +363,7 @@ func (w *World) applyLocked(m *Message, in messagePayload, files []upload) *apiE
 		id := w.nextIDLocked()
 		w.files[id] = f.data
 		m.Attachments = append(m.Attachments, Attachment{ID: id, Filename: f.name, ContentType: f.contentType, Size: len(f.data),
-			URL: "https://cdn.discordapp.com/attachments/" + w.cfg.ChannelID + "/" + id + "/" + f.name})
+			URL: "https://cdn.discordapp.com/attachments/" + m.ChannelID + "/" + id + "/" + f.name})
 	}
 	return nil
 }
@@ -425,7 +431,7 @@ func decode(r io.Reader, into any) *apiError {
 		return invalidForm("body", "is not valid UTF-8")
 	}
 	if err := json.Unmarshal(raw, into); err != nil {
-		return &apiError{http.StatusBadRequest, 50109, "The request body contains invalid JSON: " + err.Error()}
+		return &apiError{status: http.StatusBadRequest, code: 50109, message: "The request body contains invalid JSON: " + err.Error()}
 	}
 	return nil
 }

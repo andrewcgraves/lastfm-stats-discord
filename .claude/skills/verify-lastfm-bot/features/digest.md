@@ -5,7 +5,7 @@ Once a week the bot posts what everyone listened to: a section for each member w
 ## Sub-features
 
 - `digest-manual` answers `/manual-trigger` with the digest.
-- `digest-scheduled` posts it to the configured channel on schedule.
+- `digest-scheduled` posts it on schedule, to the channel chosen with `/channels` ([channels.md](channels.md)).
 - `digest-failed-member` shows a note for a member whose service fails, and everyone else as usual.
 - `digest-quiet-member` says that the member listened to nothing.
 - `digest-escaping` shows names such as `*NSYNC` as they are, without breaking the formatting.

@@ -54,6 +54,11 @@ func TestRepliesGolden(t *testing.T) {
 			h.bot.digestMu.Lock()
 			t.Cleanup(h.bot.digestMu.Unlock)
 		}},
+		"channels show": {in: showCommand(), setup: func(h *harness) { joinGuild(t, h, canPost) }},
+		"channels set":  {in: setCommand("chan-2"), setup: func(h *harness) { joinGuild(t, h, canPost) }},
+		"channels set without permission": {in: setCommand("chan-2"), setup: func(h *harness) {
+			joinGuild(t, h, discordgo.PermissionViewChannel)
+		}},
 	} {
 		synctest.Test(t, func(t *testing.T) { // the fake clock makes ping's round trip 0s
 			h := newHarness(t)
